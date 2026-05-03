@@ -1,0 +1,2325 @@
+<!DOCTYPE html>
+<html lang="ms">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>I-YAT: Kembara Alam Aksara</title>
+    
+    <!-- Tailwind CSS (CDN) -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Phosphor Icons (CDN) -->
+    <script src="https://unpkg.com/@phosphor-icons/web"></script>
+
+    <!-- Custom CSS untuk Animasi & Scrollbar -->
+    <style>
+        /* Animasi Khas */
+        @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+        @keyframes fadeOutUp { from { opacity: 1; transform: translateY(0); } to { opacity: 0; transform: translateY(-20px); } }
+        @keyframes wiggle { 0%, 100% { transform: rotate(-3deg); } 50% { transform: rotate(3deg); } }
+        @keyframes pulse-fast { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.8; transform: scale(1.05); } }
+
+        .animate-fade-in { animation: fadeIn 0.5s ease-out forwards; }
+        .animate-float-up { animation: fadeOutUp 1.5s ease-out forwards; }
+        .animate-wiggle { animation: wiggle 1s ease-in-out infinite; }
+        .animate-pulse-fast { animation: pulse-fast 1s ease-in-out infinite; }
+
+        /* Custom Scrollbar */
+        .custom-scrollbar::-webkit-scrollbar { width: 6px; }
+        .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background-color: #cbd5e1; border-radius: 10px; }
+        
+        /* Halang scroll body bila main */
+        body { overflow: hidden; touch-action: none; }
+    </style>
+</head>
+<body class="min-h-screen bg-sky-200 flex justify-center items-center font-sans select-none text-slate-800 p-2 md:p-6">
+
+    <!-- Kontena Utama Aplikasi -->
+    <div id="app" class="w-full max-w-[1000px] bg-white border-8 border-white rounded-[2rem] shadow-[0_20px_50px_rgba(14,165,233,0.3)] relative flex flex-col md:flex-row overflow-hidden" style="height: 85vh; max-height: 800px;">
+        <!-- Kandungan akan dijanakan oleh JavaScript di sini -->
+    </div>
+
+    <!-- JavaScript Logik Permainan -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInWithCustomToken, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, collection, onSnapshot, doc, setDoc, deleteDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // --- KONFIGURASI GEMINI API ---
+        const apiKey = ""; // Disediakan oleh persekitaran pelaksanaan
+
+        // --- KONFIGURASI FIREBASE ---
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+        const fbApp = initializeApp(firebaseConfig);
+        const auth = getAuth(fbApp);
+        const db = getFirestore(fbApp);
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+        // --- KONFIGURASI MUZIK LATAR ---
+        // Anda boleh menukar link 'https...' di bawah dengan link lagu MP3 anda sendiri jika mahu.
+        const bgMusic = new Audio('https://www.soundhelix.com/examples/mp3/SoundHelix-Song-8.mp3'); 
+        bgMusic.loop = true;
+        bgMusic.volume = 0.2; // Kelantangan muzik (0.0 hingga 1.0)
+
+        // Helper API Fetch
+        const fetchGemini = async (payload, retries = 5, delay = 1000) => {
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+            for (let i = 0; i < retries; i++) {
+                try {
+                    const response = await fetch(url, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify(payload)
+                    });
+                    if (!response.ok) throw new Error("HTTP " + response.status);
+                    return await response.json();
+                } catch (e) {
+                    if (i === retries - 1) throw e;
+                    await new Promise(res => setTimeout(res, delay));
+                    delay *= 2;
+                }
+            }
+        };
+
+        // --- KONFIGURASI PERMAINAN ---
+        const TILE_SIZE = 64; 
+        const VIEWPORT_WIDTH = 9; 
+        const VIEWPORT_HEIGHT = 9; 
+
+        // PANGKALAN PERKATAAN RAWAK
+        const WORD_POOLS = {
+            S: ["Pendekar", "Puteri", "Laskar", "Kucing", "Guru", "Pahlawan", "Naga", "Murid", "Burung", "Harimau", "Doktor", "Polis", "Petani", "Robot", "Ibu"],
+            K: ["menghayun", "membaca", "memukul", "mengejar", "melompat", "memakan", "mencari", "menembak", "menyanyi", "menangis", "menulis", "menggoreng", "menendang", "melihat", "membaiki"],
+            O: ["pedang", "buku sihir", "musuh", "epal", "kunci", "harta karun", "bola api", "kayu sakti", "batu", "nasi", "ikan", "kereta", "jambatan", "baju", "sayur"],
+            P: ["dengan kuat", "di istana", "pada waktu malam", "dengan berani", "di dalam hutan", "ke arah langit", "dengan pantas", "di padang", "sambil ketawa", "dengan senyap", "di dapur", "setiap pagi", "dengan teliti", "di sekolah", "pada hari Ahad"]
+        };
+
+        const WORLD_MAPS = [
+            // Tahap 1: S + K
+            [
+                [1, 1, 1, 1, 1, 1, 1, 1, 1],
+                [1, 0, 0, 3, 1, 0, 0, 0, 1],
+                [1, 0, 1, 0, 1, 1, 1, 1, 1],
+                [1, 0, 4, 0, 0, 0, 5, 10, 1],
+                [1, 1, 1, 1, 1, 1, 1, 1, 1],
+                [1, 0, 0, 0, 0, 0, 0, 0, 1],
+                [1, 0, 1, 2, 2, 2, 1, 0, 1],
+                [1, 0, 0, 0, 0, 0, 0, 0, 1],
+                [1, 1, 1, 1, 1, 1, 1, 1, 1]
+            ],
+            // Tahap 2: S + K + O
+            [
+                [1, 1, 1, 1, 1, 1, 1, 1, 1],
+                [1, 0, 0, 0, 1, 6, 0, 0, 1],
+                [1, 0, 1, 3, 1, 0, 1, 1, 1],
+                [1, 0, 1, 0, 0, 0, 1, 1, 1],
+                [1, 0, 1, 1, 1, 1, 1, 1, 1],
+                [1, 0, 0, 4, 0, 0, 8, 10, 1],
+                [1, 1, 1, 1, 1, 1, 1, 1, 1],
+                [1, 0, 0, 0, 0, 0, 0, 0, 1],
+                [1, 1, 1, 1, 1, 1, 1, 1, 1]
+            ],
+            // Tahap 3: S + K + P
+            [
+                [1, 1, 1, 1, 1, 1, 1, 1, 1],
+                [1, 0, 0, 0, 0, 0, 7, 0, 1],
+                [1, 0, 1, 1, 1, 1, 1, 0, 1],
+                [1, 0, 1, 4, 0, 0, 1, 0, 1],
+                [1, 0, 1, 1, 1, 0, 1, 0, 1],
+                [1, 0, 0, 3, 1, 0, 11, 10, 1],
+                [1, 1, 1, 1, 1, 1, 1, 1, 1],
+                [1, 0, 0, 0, 0, 0, 0, 0, 1],
+                [1, 1, 1, 1, 1, 1, 1, 1, 1]
+            ],
+            // Tahap 4: S + K + O + P (BOS NAGA)
+            [
+                [1, 1, 1, 1, 1, 1, 1, 1, 1],
+                [1, 0, 0, 3, 1, 6, 0, 0, 1],
+                [1, 0, 1, 1, 1, 1, 1, 0, 1],
+                [1, 0, 1, 0, 4, 0, 1, 0, 1],
+                [1, 0, 1, 1, 0, 1, 1, 0, 1],
+                [1, 0, 0, 0, 0, 0, 0, 0, 1],
+                [1, 0, 1, 2, 2, 2, 1, 0, 1],
+                [1, 7, 0, 0, 9, 0, 0, 10, 1],
+                [1, 1, 1, 1, 1, 1, 1, 1, 1]
+            ],
+            // Tahap 5: AI BOSS (Raja Kacau / Cikgu Amir)
+            [
+                [1, 1, 1, 1, 1, 1, 1, 1, 1],
+                [1, 0, 3, 0, 1, 0, 12, 0, 1], 
+                [1, 4, 1, 0, 1, 0, 0, 0, 1], 
+                [1, 0, 1, 8, 1, 1, 13, 1, 1], 
+                [1, 0, 1, 0, 0, 0, 0, 0, 1], 
+                [1, 5, 1, 1, 1, 1, 1, 0, 1], 
+                [1, 0, 0, 6, 5, 7, 0, 0, 1], 
+                [1, 1, 1, 1, 1, 1, 1, 1, 1],
+                [1, 1, 1, 1, 1, 1, 1, 1, 1]
+            ]
+        ];
+
+        const ENTITIES = {
+            3: { type: 'item', itemType: 'S', name: 'Skrol Subjek', icon: '🎁' },
+            4: { type: 'item', itemType: 'K', name: 'Skrol Kata Kerja', icon: '💎' },
+            5: { type: 'enemy', name: 'Raksasa Comel', hp: 40, requirement: ['S', 'K'], sprite: '👾' },
+            6: { type: 'item', itemType: 'O', name: 'Skrol Objek', icon: '🌟' },
+            7: { type: 'item', itemType: 'P', name: 'Skrol Peluasan', icon: '⭐' },
+            8: { type: 'enemy', name: 'Gergasi Nakal', hp: 80, requirement: ['S', 'K', 'O'], sprite: '👺' },
+            11: { type: 'enemy', name: 'Hantu Keliru', hp: 100, requirement: ['S', 'K', 'P'], sprite: '👻' },
+            9: { type: 'boss', name: 'Naga Kekeliruan', hp: 150, requirement: ['S', 'K', 'O', 'P'], sprite: '🐉' },
+            12: { type: 'boss_ai', name: 'CIKGU AMIR', hp: 300, sprite: '🦹‍♂️' }, // AI BOSS
+            13: { type: 'door', name: 'Pintu Sakti', sprite: '🚪' } // Kunci Pintu
+        };
+
+        // --- DATA SOALAN PORTAL (PENJAGA PORTAL) ---
+        const INITIAL_PORTAL_QUIZZES = {
+            0: [
+                { question: "Untuk membuka portal Tahap 2, jawab soalan ini:\nApakah fungsi perkataan 'berlari' dalam ayat 'Adik berlari dengan laju'?", options: ["Subjek (S)", "Kata Kerja (K)", "Objek (O)", "Peluasan (P)"], answer: 1 },
+                { question: "Portal ke Tahap 2! Pilih struktur yang betul bagi ayat 'Hujan turun'.", options: ["S + K", "S + O", "K + P", "S + P"], answer: 0 },
+                { question: "Buka portal! Apakah Subjek dalam ayat 'Burung itu berbunyi'?", options: ["berbunyi", "itu", "Burung itu", "tiada"], answer: 2 }
+            ],
+            1: [
+                { question: "Laluan ke Tahap 3 terkunci! Lengkapkan ayat dengan Objek (O) yang sesuai:\n'Kucing itu menangkap _______.'", options: ["di dapur", "tikus", "dengan pantas", "sangat comel"], answer: 1 },
+                { question: "Apakah fungsi perkataan 'buku' dalam ayat 'Ali membaca buku'?", options: ["Subjek (S)", "Kata Kerja (K)", "Objek (O)", "Peluasan (P)"], answer: 2 },
+                { question: "Lengkapkan ayat S+K+O ini: 'Ibu _______ kek'.", options: ["membakar", "ke pasar", "sedap", "dengan cermat"], answer: 0 }
+            ],
+            2: [
+                { question: "Laluan ke Tahap 4 menanti! Lengkapkan ayat dengan Peluasan (P) yang sesuai:\n'Pasukan itu memenangi perlawanan _______.'", options: ["mereka", "dengan cemerlang", "piala", "bersorak"], answer: 1 },
+                { question: "Pilih Peluasan (P) masa yang sesuai untuk ayat 'Ayah mencuci kereta _______'.", options: ["dengan sabun", "di garaj", "pada waktu pagi", "proton"], answer: 2 },
+                { question: "Apakah struktur bagi ayat 'Anjing itu tidur di bawah meja'?", options: ["S + K + O", "S + K + P", "S + K", "K + O + P"], answer: 1 }
+            ],
+            3: [
+                { question: "Portal Terakhir menuju Sarang Cikgu Amir! Apakah struktur bagi ayat 'Ibu menggoreng ayam di dapur'?", options: ["S + K + O", "S + K + P", "S + K + O + P", "S + K"], answer: 2 },
+                { question: "Penjaga portal terakhir bertanya: Yang manakah ayat S+K+O+P yang tepat?", options: ["Burung berkicau", "Ali menendang bola", "Kakak melukis pemandangan dengan cantik", "Kucing tidur nyenyak"], answer: 2 },
+                { question: "Soalan Terakhir: Apakah fungsi 'dengan berani' dalam ayat 'Askar melawan musuh dengan berani'?", options: ["Subjek", "Kata Kerja", "Objek", "Peluasan"], answer: 3 }
+            ]
+        };
+
+        // --- DATA DAM ULAR SKOP ---
+        const SL_CONFIG = {
+            25: {
+                ladders: { 3: 11, 10: 16, 14: 22 },
+                snakes: { 12: 2, 19: 6, 24: 15 },
+                cols: 5, rows: 5
+            },
+            50: {
+                ladders: { 4: 14, 9: 31, 20: 38, 28: 42, 40: 48 },
+                snakes: { 17: 7, 34: 22, 45: 24, 49: 11 },
+                cols: 10, rows: 5
+            },
+            100: {
+                ladders: { 4: 14, 9: 31, 20: 38, 28: 84, 40: 59, 51: 67, 63: 81, 71: 91 },
+                snakes: { 17: 7, 54: 34, 62: 19, 64: 60, 87: 24, 93: 73, 95: 75, 99: 78 },
+                cols: 10, rows: 10
+            }
+        };
+        
+        const SL_CHALLENGES = [
+            // JENIS 1: SUSUN KAD (S+K+O+P)
+            { type: 'susun', pattern: ['S', 'K', 'O'], words: [{id:'c1', text:'Adik', type:'S', color:'bg-blue-500'}, {id:'c2', text:'minum', type:'K', color:'bg-rose-500'}, {id:'c3', text:'susu', type:'O', color:'bg-emerald-500'}, {id:'c4', text:'menangis', type:'K', color:'bg-rose-500'}] },
+            { type: 'susun', pattern: ['S', 'K', 'O'], words: [{id:'c1', text:'Ali', type:'S', color:'bg-blue-500'}, {id:'c2', text:'menendang', type:'K', color:'bg-rose-500'}, {id:'c3', text:'bola', type:'O', color:'bg-emerald-500'}, {id:'c4', text:'di padang', type:'P', color:'bg-amber-500'}] },
+            { type: 'susun', pattern: ['S', 'K', 'P'], words: [{id:'c1', text:'Burung', type:'S', color:'bg-blue-500'}, {id:'c2', text:'terbang', type:'K', color:'bg-rose-500'}, {id:'c3', text:'di udara', type:'P', color:'bg-amber-500'}, {id:'c4', text:'buku', type:'O', color:'bg-emerald-500'}] },
+            { type: 'susun', pattern: ['S', 'K', 'O', 'P'], words: [{id:'c1', text:'Ibu', type:'S', color:'bg-blue-500'}, {id:'c2', text:'memasak', type:'K', color:'bg-rose-500'}, {id:'c3', text:'nasi', type:'O', color:'bg-emerald-500'}, {id:'c4', text:'di dapur', type:'P', color:'bg-amber-500'}] },
+            { type: 'susun', pattern: ['S', 'K', 'O', 'P'], words: [{id:'c1', text:'Guru', type:'S', color:'bg-blue-500'}, {id:'c2', text:'mengajar', type:'K', color:'bg-rose-500'}, {id:'c3', text:'murid', type:'O', color:'bg-emerald-500'}, {id:'c4', text:'di kelas', type:'P', color:'bg-amber-500'}] },
+            { type: 'susun', pattern: ['S', 'K'], words: [{id:'c1', text:'Bayi', type:'S', color:'bg-blue-500'}, {id:'c2', text:'menangis', type:'K', color:'bg-rose-500'}, {id:'c3', text:'kereta', type:'O', color:'bg-emerald-500'}] },
+            { type: 'susun', pattern: ['S', 'K', 'P'], words: [{id:'c1', text:'Kucing', type:'S', color:'bg-blue-500'}, {id:'c2', text:'tidur', type:'K', color:'bg-rose-500'}, {id:'c3', text:'dengan nyenyak', type:'P', color:'bg-amber-500'}, {id:'c4', text:'pokok', type:'O', color:'bg-emerald-500'}] },
+            { type: 'susun', pattern: ['S', 'K', 'O', 'P'], words: [{id:'c1', text:'Polis', type:'S', color:'bg-blue-500'}, {id:'c2', text:'mengejar', type:'K', color:'bg-rose-500'}, {id:'c3', text:'pencuri', type:'O', color:'bg-emerald-500'}, {id:'c4', text:'dengan pantas', type:'P', color:'bg-amber-500'}] },
+
+            // JENIS 2: KUIZ KENAL PASTI
+            { type: 'kuiz', question: "Apakah fungsi perkataan 'Aminah' dalam ayat 'Aminah membaca buku'?", options: ["Subjek (S)", "Kata Kerja (K)", "Objek (O)", "Peluasan (P)"], answer: 0 },
+            { type: 'kuiz', question: "Kenal pasti KATA KERJA dalam ayat: 'Ayam itu berkokok pada waktu pagi.'", options: ["Ayam itu", "berkokok", "pada", "waktu pagi"], answer: 1 },
+            { type: 'kuiz', question: "Dalam ayat 'Bapa membasuh kereta', apakah perkataan 'kereta'?", options: ["Subjek (S)", "Kata Kerja (K)", "Objek (O)", "Peluasan (P)"], answer: 2 },
+            { type: 'kuiz', question: "Manakah antara berikut ialah Peluasan (P)?", options: ["Mereka", "bermain", "bola sepak", "di padang sekolah"], answer: 3 },
+            { type: 'kuiz', question: "Struktur bagi ayat 'Lampu menyala' ialah...", options: ["S + K", "S + O", "K + P", "S + K + O"], answer: 0 },
+            
+            // JENIS 3: KUIZ ISI TEMPAT KOSONG
+            { type: 'kuiz', question: "Lengkapkan ayat S+K+O ini: 'Kamal ___ basikal.'", options: ["tidur", "mengayuh", "menangis", "di taman"], answer: 1 },
+            { type: 'kuiz', question: "Lengkapkan Peluasan (P) ini: 'Nenek menganyam tikar _______.'", options: ["menganyam", "nasi", "di beranda rumah", "Nenek"], answer: 2 },
+            { type: 'kuiz', question: "Pilih Subjek (S) yang sesuai: '_______ mengecat dinding rumah.'", options: ["Kucing", "Meja", "Tukang cat", "Pokok"], answer: 2 },
+            { type: 'kuiz', question: "Lengkapkan ayat S+K+P: 'Hujan turun _______.'", options: ["baju", "dengan lebat", "air", "menangis"], answer: 1 },
+            { type: 'kuiz', question: "Isi tempat kosong (Objek): 'Harimau itu membaham _______.'", options: ["di hutan", "mengantuk", "mangsa", "garang"], answer: 2 },
+
+            // JENIS 4: KUIZ STRUKTUR
+            { type: 'kuiz', question: "Apakah struktur ayat: 'Kami menyanyi lagu patriotik dengan semangat'?", options: ["S + K + O", "S + K + P", "S + K + O + P", "S + K"], answer: 2 },
+            { type: 'kuiz', question: "Apakah struktur ayat: 'Kapal terbang itu mendarat di lapangan terbang'?", options: ["S + K + O", "S + K + P", "S + K + O + P", "S + P"], answer: 1 },
+            { type: 'kuiz', question: "Pilih ayat yang mempunyai struktur S + K sahaja.", options: ["Bayi itu tidur.", "Bayi itu tidur di katil.", "Ibu membuai bayi.", "Bayi yang comel."], answer: 0 }
+        ];
+        
+        const AVATARS = ['🦸‍♂️', '🧝‍♀️', '🧙‍♂️', '🧛‍♂️'];
+
+        // --- GLOBAL STATE ---
+        let state = {
+            mode: 'login',
+            currentUser: "",
+            devMode: false, 
+            modal: null, 
+            portalQuizzes: JSON.parse(JSON.stringify(INITIAL_PORTAL_QUIZZES)), 
+            editData: null, 
+            studentData: [], // Kosongkan, akan diisi secara Real-Time oleh Firebase
+            
+            // RPG State
+            rpgLevel: 0,
+            playerPos: { x: 1, y: 1 },
+            facing: 'right',
+            isMoving: false,
+            mapState: JSON.parse(JSON.stringify(WORLD_MAPS[0])),
+            stats: { hp: 100, maxHp: 100, xp: 0, level: 1 },
+            inventory: [],
+            
+            // Battle State
+            activeEnemy: null,
+            battleMessage: "",
+            floatingText: null,
+            battleSelection: [],
+            miniQuiz: null, 
+            portalQuiz: null, 
+
+            // AI Battle State
+            aiBattleInput: "",
+            bossHits: 0, // NEW: Jejak berapa ayat telah berjaya menyerang Cikgu Amir
+            
+            // Tutorial State
+            isGameUnlocked: false,
+            showNotes: false,
+            notePhase: 0,
+            tutorialProgress: { 0: true },
+            tutorialFeedback: null,
+            phase5Answers: [],
+            
+            // Dam Ular State
+            slState: 'setup',
+            slBoardSize: 25, // TAMBAHAN BAHARU: Tetapan lalai (default)
+            slPlayers: [],
+            slTurn: 0,
+            slDice: null,
+            slIsRolling: false,
+            slActiveChallenge: null,
+            slSelection: [],
+            slMessage: "",
+
+            // AI Lab State 
+            aiInputText: "",
+            aiResult: null,
+            isAiLoading: false,
+            aiError: null,
+
+            // Muzik State
+            isMusicPlaying: false,
+            musicInitialized: false
+        };
+
+        // --- FIREBASE REAL-TIME SYNC ---
+        let isFirebaseReady = false;
+
+        const initAuth = async () => {
+            try {
+                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                    await signInWithCustomToken(auth, __initial_auth_token);
+                } else {
+                    await signInAnonymously(auth);
+                }
+            } catch(e) { console.error("Auth error", e); }
+        };
+
+        onAuthStateChanged(auth, (user) => {
+            if (user && !isFirebaseReady) {
+                isFirebaseReady = true;
+                
+                // 1. Sync Data Murid (Real-Time)
+                const studentsRef = collection(db, 'artifacts', appId, 'public', 'data', 'students');
+                onSnapshot(studentsRef, (snapshot) => {
+                    const students = [];
+                    snapshot.forEach(doc => students.push(doc.data()));
+                    state.studentData = students;
+                    renderApp();
+                }, (error) => console.error("Ralat Firestore (students):", error));
+
+                // 2. Sync Bank Soalan Portal (Real-Time)
+                const quizzesRef = doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'quizzes');
+                onSnapshot(quizzesRef, (docSnap) => {
+                    if (docSnap.exists()) {
+                        state.portalQuizzes = docSnap.data().quizzes;
+                        renderApp();
+                    } else {
+                        // Jika baru pertama kali, tetapkan soalan lalai
+                        setDoc(quizzesRef, { quizzes: state.portalQuizzes });
+                    }
+                }, (error) => console.error("Ralat Firestore (quizzes):", error));
+            }
+        });
+
+        initAuth();
+
+        // --- HELPER FUNCTIONS ---
+        window.checkHasRequiredCards = function(inventory, requirement) {
+            let invTypes = inventory.map(i => i.type);
+            for (let r of requirement) {
+                const idx = invTypes.indexOf(r);
+                if (idx === -1) return false;
+                invTypes.splice(idx, 1);
+            }
+            return true;
+        }
+
+        window.updateStudentProgress = async function(updates) {
+            if (!state.currentUser) return;
+            const studentId = state.currentUser.toLowerCase().replace(/\s+/g, '_');
+            try {
+                await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'students', studentId), updates, { merge: true });
+            } catch(e) { console.error(e); }
+        };
+
+        // --- NEW: CUSTOM MODAL SYSTEM (MENGGANTIKAN ALERT & CONFIRM) ---
+        window.showModal = function(type, title, message, onConfirm) {
+            state.modal = { type, title, message, onConfirm };
+            renderApp();
+        };
+
+        window.closeModal = function() {
+            state.modal = null;
+            renderApp();
+        };
+
+        window.confirmModal = function() {
+            if (state.modal && state.modal.onConfirm) {
+                state.modal.onConfirm();
+            }
+            closeModal();
+        };
+
+        // --- NEW: FUNGSI KAWALAN MUZIK ---
+        window.toggleMusic = function() {
+            if (state.isMusicPlaying) {
+                bgMusic.pause();
+                state.isMusicPlaying = false;
+            } else {
+                bgMusic.play().catch(e => console.log("Gagal mainkan muzik:", e));
+                state.isMusicPlaying = true;
+            }
+            renderApp();
+        };
+
+        window.initMusic = function() {
+            if (!state.musicInitialized) {
+                bgMusic.play().then(() => {
+                    state.isMusicPlaying = true;
+                    state.musicInitialized = true;
+                    renderApp();
+                }).catch(e => console.log("Muzik perlukan interaksi pengguna:", e));
+            }
+        };
+
+        // --- NEW: TEACHER FUNCTIONS (BUANG, RESET, UNLOCK, EXPORT) ---
+        window.deleteStudent = function(name) {
+            showModal('confirm', 'Buang Murid', `Adakah anda pasti mahu membuang rekod murid bernama '${name}'?`, async () => {
+                const studentId = name.toLowerCase().replace(/\s+/g, '_');
+                await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'students', studentId));
+                
+                if (state.currentUser === name) {
+                    state.currentUser = "";
+                    state.mode = 'login';
+                }
+                renderApp();
+            });
+        };
+
+        window.resetStudent = function(name) {
+            showModal('confirm', 'Reset Kemajuan', `Adakah anda pasti mahu RESET semua kemajuan untuk '${name}'?`, async () => {
+                const studentId = name.toLowerCase().replace(/\s+/g, '_');
+                await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'students', studentId), {
+                    tutorialDone: false, rpgXp: 0, damUlarWins: 0 
+                }, { merge: true });
+            });
+        };
+
+        window.unlockStudent = function(name) {
+            showModal('confirm', 'Buka Akses Penuh', `Buka Akses Penuh untuk '${name}'? Murid akan lulus nota & mendapat 9999 XP terus.`, async () => {
+                const studentId = name.toLowerCase().replace(/\s+/g, '_');
+                await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'students', studentId), {
+                    tutorialDone: true, rpgXp: 9999 
+                }, { merge: true });
+            });
+        };
+
+        window.exportCSV = function() {
+            let csv = "Nama Murid,Status Latihan (Nota),Skor Kembara RPG (XP),Menang Dam Ular\n";
+            state.studentData.forEach(s => {
+                csv += `${s.name},${s.tutorialDone ? 'Lulus' : 'Belum'},${s.rpgXp},${s.damUlarWins}\n`;
+            });
+            const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+            const url = window.URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'Prestasi_Murid_IYAT.csv';
+            a.click();
+            window.URL.revokeObjectURL(url);
+        };
+
+        window.toggleDevMode = function() {
+            state.devMode = !state.devMode;
+            renderApp();
+        };
+
+        window.devSkipLevel = function() {
+            if (state.rpgLevel < WORLD_MAPS.length - 1) {
+                state.rpgLevel++;
+                state.mapState = JSON.parse(JSON.stringify(WORLD_MAPS[state.rpgLevel]));
+                state.playerPos = { x: 1, y: 1 };
+                state.floatingText = { text: `[DEV SKIP] Tahap ${state.rpgLevel + 1}!`, color: 'bg-fuchsia-600 text-white px-4 py-2 rounded-full font-black shadow-lg text-lg' };
+                renderApp();
+                setTimeout(() => { state.floatingText = null; renderApp(); }, 2000);
+            } else {
+                state.mode = 'victory';
+                renderApp();
+            }
+        };
+
+        // --- NEW: FUNGSI PENGURUSAN SOALAN (EDIT/BUANG/TAMBAH) (FIREBASE SYNCED) ---
+        window.openEditPortalQuiz = function(level, idx) {
+            state.editData = {
+                level: level,
+                index: idx,
+                question: state.portalQuizzes[level][idx].question,
+                options: [...state.portalQuizzes[level][idx].options],
+                answer: state.portalQuizzes[level][idx].answer
+            };
+            state.mode = 'teacher_edit_portal';
+            renderApp();
+        };
+
+        window.savePortalQuiz = async function() {
+            const d = state.editData;
+            state.portalQuizzes[d.level][d.index] = {
+                question: document.getElementById('edit_q').value,
+                options: [
+                    document.getElementById('edit_o0').value,
+                    document.getElementById('edit_o1').value,
+                    document.getElementById('edit_o2').value,
+                    document.getElementById('edit_o3').value
+                ],
+                answer: parseInt(document.getElementById('edit_ans').value)
+            };
+            state.editData = null;
+            state.mode = 'teacher_materials';
+            
+            // Simpan ke Firebase Awam
+            await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'quizzes'), { quizzes: state.portalQuizzes });
+            renderApp();
+        };
+
+        window.addPortalQuiz = async function(level) {
+            state.portalQuizzes[level].push({
+                question: "Soalan Baru?",
+                options: ["Pilihan A", "Pilihan B", "Pilihan C", "Pilihan D"],
+                answer: 0
+            });
+            
+            await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'quizzes'), { quizzes: state.portalQuizzes });
+            window.openEditPortalQuiz(level, state.portalQuizzes[level].length - 1);
+        };
+
+        window.deletePortalQuiz = function(level, idx) {
+            showModal('confirm', 'Buang Soalan', 'Adakah anda pasti mahu membuang soalan ini dari pangkalan data?', async () => {
+                state.portalQuizzes[level].splice(idx, 1);
+                await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'quizzes'), { quizzes: state.portalQuizzes });
+                renderApp();
+            });
+        };
+
+        // --- ACTIONS ---
+        window.loginStudent = async function() {
+            const inputEl = document.getElementById('loginInputStr');
+            if(!inputEl || !inputEl.value.trim()) return;
+            
+            const playerName = inputEl.value.trim();
+            
+            window.initMusic(); // Mainkan muzik sebaik sahaja butang Masuk Kelas ditekan
+
+            let existing = state.studentData.find(s => s.name.toLowerCase() === playerName.toLowerCase());
+            
+            // Jika pemain baru, daftar ke dalam Firebase secara automatik
+            if (!existing) {
+                existing = { name: playerName, tutorialDone: false, rpgXp: 0, damUlarWins: 0 };
+                const studentId = playerName.toLowerCase().replace(/\s+/g, '_');
+                await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'students', studentId), existing);
+            }
+
+            state.currentUser = existing.name;
+            state.stats = { hp: 100, maxHp: 100, xp: existing.rpgXp, level: Math.floor(existing.rpgXp / 100) + 1 };
+            state.isGameUnlocked = existing.tutorialDone;
+            state.mode = 'home';
+            
+            state.rpgLevel = 0;
+            state.mapState = JSON.parse(JSON.stringify(WORLD_MAPS[0]));
+            state.inventory = [];
+            state.playerPos = { x: 1, y: 1 };
+            
+            renderApp();
+        };
+
+        window.setMode = function(newMode) {
+            state.mode = newMode;
+            if(newMode === 'login') {
+                state.currentUser = "";
+                state.showNotes = false;
+            }
+            if(newMode === 'dam_ular') {
+                state.slState = 'setup'; 
+            }
+            if(newMode === 'ai_lab') {
+                window.clearAiLab();
+            }
+            if(newMode === 'explore') {
+                state.portalQuiz = null;
+            }
+            renderApp();
+        };
+
+        window.addStudent = async function() {
+            const input = document.getElementById('newStudentInput');
+            if(!input || !input.value.trim()) return;
+            const nameStr = input.value.trim();
+            
+            if (state.studentData.some(s => s.name.toLowerCase() === nameStr.toLowerCase())) {
+                window.showModal('alert', 'Ralat', 'Nama murid ini sudah wujud dalam senarai!');
+                return;
+            }
+            
+            // Daftar ke Firebase
+            const studentId = nameStr.toLowerCase().replace(/\s+/g, '_');
+            await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'students', studentId), {
+                name: nameStr, tutorialDone: false, rpgXp: 0, damUlarWins: 0 
+            });
+            input.value = '';
+        };
+
+        window.checkTeacherPin = function() {
+            const input = document.getElementById('teacherPinInput');
+            if(input && input.value === '1234') {
+                state.mode = 'teacher_dashboard';
+                renderApp();
+            } else {
+                showModal('alert', 'Akses Ditolak', 'PIN Salah! Sila guna: 1234');
+            }
+        };
+
+        // --- GEMINI AI INTEGRATION (Makmal AI) ---
+        window.setAiInputAndTest = function(text) {
+            state.aiInputText = text;
+            window.analyzeSentenceWithAI();
+        };
+
+        window.clearAiLab = function() {
+            state.aiInputText = "";
+            state.aiResult = null;
+            state.aiError = null;
+            renderApp();
+        };
+
+        window.analyzeSentenceWithAI = async function() {
+            const inputEl = document.getElementById('aiSentenceInput');
+            const sentenceToTest = state.aiInputText.trim(); // Gunakan state text
+            if (!sentenceToTest) return;
+
+            state.isAiLoading = true;
+            state.aiResult = null;
+            state.aiError = null;
+            renderApp();
+
+            const payload = {
+                contents: [{ parts: [{ text: `Sila analisis ayat ini: "${sentenceToTest}"` }] }],
+                systemInstruction: {
+                    parts: [{ text: "Anda ialah Cikgu Izzat, seorang guru Bahasa Melayu yang mesra. Analisis ayat yang diberikan berdasarkan struktur SKOP (Subjek, Kata Kerja, Objek, Peluasan). Jika ada bahagian yang tiada dalam ayat, berikan rentetan kosong (empty string). Nilaikan sama ada ayat tersebut adalah ayat SKOP yang sah (sekurang-kurangnya ada Subjek dan Kata Kerja). Berikan maklum balas membina yang pendek, memuji jika betul, atau memberitahu apa yang kurang jika salah. Berikan juga `cadangan` yang ringkas untuk menambah baik atau memanjangkan ayat tersebut supaya menjadi lebih menarik." }]
+                },
+                generationConfig: {
+                    responseMimeType: "application/json",
+                    responseSchema: {
+                        type: "OBJECT",
+                        properties: {
+                            subjek: { type: "STRING", description: "Perkataan yang menjadi subjek" },
+                            kataKerja: { type: "STRING", description: "Perkataan yang menjadi kata kerja" },
+                            objek: { type: "STRING", description: "Perkataan yang menjadi objek (jika ada)" },
+                            peluasan: { type: "STRING", description: "Perkataan yang menjadi peluasan (jika ada)" },
+                            isValid: { type: "BOOLEAN", description: "Adakah ini ayat yang sah sekurang-kurangnya S+K" },
+                            maklumBalas: { type: "STRING", description: "Maklum balas yang mesra untuk murid" },
+                            cadangan: { type: "STRING", description: "Cadangan untuk memanjangkan atau membaiki ayat" }
+                        },
+                        required: ["subjek", "kataKerja", "objek", "peluasan", "isValid", "maklumBalas", "cadangan"]
+                    }
+                }
+            };
+
+            try {
+                const data = await fetchGemini(payload);
+                const text = data.candidates[0].content.parts[0].text;
+                state.aiResult = JSON.parse(text);
+            } catch (error) {
+                state.aiError = "Gagal menyambung ke Cikgu Izzat. Sila cuba lagi sebentar lagi.";
+                console.error("Gemini API Error:", error);
+            } finally {
+                state.isAiLoading = false;
+                renderApp();
+            }
+        };
+
+        // --- GEMINI AI INTEGRATION (BATTLE BOSS TAHAP 5) ---
+        window.attackAIBoss = async function() {
+            const inputEl = document.getElementById('aiBattleInputText');
+            if (!inputEl || !inputEl.value.trim()) return;
+
+            state.isAiLoading = true;
+            state.battleMessage = "Menunggu penilaian Cikgu Izzat...";
+            renderApp();
+
+            const sentence = inputEl.value.trim();
+            const payload = {
+                contents: [{ parts: [{ text: `Semak ayat serangan ini: "${sentence}"` }] }],
+                systemInstruction: {
+                    parts: [{ text: "Anda ialah hakim pertarungan tatabahasa. Pemain sedang melawan bos terakhir bernama 'Cikgu Amir' (seorang guru yang menyamar sebagai penjahat). Mereka mesti membina ayat yang mengandungi Subjek, Kata Kerja, Objek, DAN Peluasan (S+K+O+P) yang logik untuk menyerang. Jika ayat itu mengandungi keempat-empat elemen ini dan bermakna munasabah, berikan isValid: true. Jika kurang elemen, atau mengarut, berikan isValid: false. Berikan maklumBalas pendek (cth: 'Serangan Tepat! Ayat anda sangat lengkap!' atau 'Gagal! Anda lupa letak Objek atau Peluasan!')." }]
+                },
+                generationConfig: {
+                    responseMimeType: "application/json",
+                    responseSchema: {
+                        type: "OBJECT",
+                        properties: {
+                            isValid: { type: "BOOLEAN" },
+                            maklumBalas: { type: "STRING" }
+                        },
+                        required: ["isValid", "maklumBalas"]
+                    }
+                }
+            };
+
+            try {
+                const data = await fetchGemini(payload);
+                const result = JSON.parse(data.candidates[0].content.parts[0].text);
+                
+                if (result.isValid) {
+                    state.bossHits = (state.bossHits || 0) + 1;
+                    const newHp = state.activeEnemy.hp - (state.activeEnemy.hp * (state.bossHits / 3));
+                    state.activeEnemy.currentHp = Math.max(0, newHp);
+                    
+                    if (state.bossHits >= 3) {
+                        state.battleMessage = `✨ KEMENANGAN MEGA! ${result.maklumBalas} CIKGU AMIR TEWAS!`;
+                        state.activeEnemy.currentHp = 0;
+                        renderApp();
+                        
+                        setTimeout(() => {
+                            state.mode = 'victory';
+                            state.mapState[state.activeEnemy.pos.y][state.activeEnemy.pos.x] = 0; 
+                            let newXp = state.stats.xp + 1000; 
+                            updateStudentProgress({ rpgXp: newXp }); 
+                            state.stats.xp = newXp;
+                            state.activeEnemy = null;
+                            renderApp();
+                        }, 3000);
+                    } else {
+                        state.battleMessage = `✨ TEPAT! ${result.maklumBalas} Teruskan, berbaki ${3 - state.bossHits} ayat lagi!`;
+                        state.aiBattleInput = ""; // Kosongkan input untuk ayat seterusnya
+                        renderApp();
+                    }
+                } else {
+                    state.stats.hp -= 20;
+                    state.battleMessage = `❌ SERANGAN GAGAL! ${result.maklumBalas} (-20 HP)`;
+                    renderApp();
+                    setTimeout(() => {
+                        if (state.stats.hp <= 0) {
+                            state.mode = 'gameover';
+                            state.activeEnemy = null;
+                        }
+                        renderApp();
+                    }, 2500);
+                }
+            } catch (error) {
+                state.battleMessage = "Gagal memanggil AI. Sila cuba sekali lagi.";
+                console.error(error);
+            } finally {
+                state.isAiLoading = false;
+                renderApp();
+            }
+        };
+
+        // --- RPG MOVEMENT & PORTAL QUIZ ---
+        window.movePlayer = function(dx, dy) {
+            if (state.mode !== 'explore' || state.isMoving) return;
+
+            let newX = state.playerPos.x + dx;
+            let newY = state.playerPos.y + dy;
+
+            if (dx > 0) state.facing = 'right';
+            if (dx < 0) state.facing = 'left';
+
+            if (newY < 0 || newY >= state.mapState.length || newX < 0 || newX >= state.mapState[0].length) return;
+
+            const targetTile = state.mapState[newY][newX];
+            
+            if (targetTile === 1 || targetTile === 2) {
+                renderApp(); 
+                return;
+            }
+
+            if (targetTile === 13) {
+                state.floatingText = { text: `Kalahkan semua raksasa dahulu!`, color: 'bg-rose-100 text-rose-600 px-3 py-1 rounded-xl border-2 border-rose-500 font-black shadow-lg text-sm' };
+                setTimeout(() => { state.floatingText = null; renderApp(); }, 2000);
+                renderApp();
+                return;
+            }
+
+            state.isMoving = true;
+            setTimeout(() => { state.isMoving = false; renderApp(); }, 200);
+
+            if (targetTile === 10) {
+                if (state.rpgLevel < WORLD_MAPS.length - 1) {
+                    const quizPool = state.portalQuizzes[state.rpgLevel];
+                    if (quizPool.length === 0) {
+                        // Bypass jika guru terpadam semua soalan pada tahap ini
+                        answerPortalQuiz(-1); 
+                        return;
+                    }
+                    const randomQuiz = quizPool[Math.floor(Math.random() * quizPool.length)];
+                    state.portalQuiz = { ...randomQuiz, feedback: null };
+                    state.mode = 'portal_quiz';
+                    renderApp();
+                }
+                return; 
+            }
+
+            if (targetTile >= 3) {
+                const entity = ENTITIES[targetTile];
+                if (entity.type === 'item') {
+                    const pool = WORD_POOLS[entity.itemType];
+                    const randomText = pool[Math.floor(Math.random() * pool.length)];
+                    let itemColor = "";
+                    if(entity.itemType === 'S') itemColor = "bg-blue-500 border-blue-700 text-white";
+                    if(entity.itemType === 'K') itemColor = "bg-rose-500 border-rose-700 text-white";
+                    if(entity.itemType === 'O') itemColor = "bg-emerald-500 border-emerald-700 text-white";
+                    if(entity.itemType === 'P') itemColor = "bg-amber-500 border-amber-700 text-white";
+
+                    const newItem = { 
+                        uid: Date.now() + Math.random(), 
+                        text: randomText, 
+                        type: entity.itemType, 
+                        color: itemColor 
+                    };
+                    state.inventory.push(newItem);
+                    state.floatingText = { text: `+ ${randomText}`, color: 'text-amber-500 text-2xl font-black' };
+                    setTimeout(() => { state.floatingText = null; renderApp(); }, 1500);
+                    
+                    state.mapState[newY][newX] = 0;
+                } 
+                else if (entity.type === 'enemy' || entity.type === 'boss' || entity.type === 'boss_ai') {
+                    if (entity.type !== 'boss_ai' && !checkHasRequiredCards(state.inventory, entity.requirement)) {
+                        triggerMiniQuiz(entity, newX, newY);
+                        return; 
+                    }
+                    
+                    setTimeout(() => {
+                        state.activeEnemy = { ...entity, id: targetTile, currentHp: entity.hp, pos: {x: newX, y: newY} };
+                        state.battleSelection = [];
+                        state.bossHits = 0;
+                        state.battleMessage = entity.type === 'boss_ai' ? "Cikgu Amir ketawa sinis! Bina 3 ayat SKOP berbeza untuk menewaskannya!" : `Anda telah menyerang ${entity.name}!`;
+                        state.aiBattleInput = "";
+                        state.mode = entity.type === 'boss_ai' ? 'battle_ai' : 'battle';
+                        renderApp();
+                    }, 200);
+                    renderApp();
+                    return;
+                }
+            }
+            state.playerPos = { x: newX, y: newY };
+            renderApp();
+        };
+
+        window.answerPortalQuiz = function(selectedIndex) {
+            if (state.portalQuiz && state.portalQuiz.feedback) return;
+
+            // Bypass logik jika soalan kosong
+            const isCorrect = selectedIndex === -1 || selectedIndex === state.portalQuiz.answer;
+            
+            if (isCorrect) {
+                if (state.portalQuiz) state.portalQuiz.feedback = { type: 'success', text: 'Tepat sekali! Portal dibuka.' };
+                renderApp();
+                
+                setTimeout(() => {
+                    state.rpgLevel++;
+                    state.mapState = JSON.parse(JSON.stringify(WORLD_MAPS[state.rpgLevel]));
+                    state.playerPos = { x: 1, y: 1 };
+                    state.inventory = []; 
+                    
+                    state.floatingText = { text: `Tahap ${state.rpgLevel + 1}!`, color: 'bg-indigo-500 text-white px-4 py-2 rounded-full font-black shadow-lg text-xl' };
+                    state.mode = 'explore';
+                    state.portalQuiz = null;
+                    renderApp();
+                    
+                    setTimeout(() => { state.floatingText = null; renderApp(); }, 2000);
+                }, 1500);
+            } else {
+                state.stats.hp -= 10;
+                state.portalQuiz.feedback = { type: 'error', text: 'Jawapan salah! Anda dicederakan (-10 HP).' };
+                renderApp();
+                
+                setTimeout(() => {
+                    if (state.stats.hp <= 0) {
+                        state.mode = 'gameover';
+                    } else {
+                        state.mode = 'explore';
+                    }
+                    state.portalQuiz = null;
+                    renderApp();
+                }, 1500);
+            }
+        };
+
+        // --- MINI QUIZ ESCAPE ---
+        window.triggerMiniQuiz = function(enemyDef, enemyX, enemyY) {
+            if (state.inventory.length === 0) {
+                state.stats.hp -= 10;
+                state.floatingText = { text: `Beg kosong! Digigit -10 HP!`, color: 'bg-white px-3 py-1 rounded-xl border-2 border-rose-400 text-rose-600 text-sm shadow-lg font-black' };
+                if (state.stats.hp <= 0) {
+                    setTimeout(() => { state.mode = 'gameover'; renderApp(); }, 1500);
+                } else {
+                    setTimeout(() => { state.floatingText = null; renderApp(); }, 1500);
+                }
+                renderApp();
+            } else {
+                const randItem = state.inventory[Math.floor(Math.random() * state.inventory.length)];
+                state.miniQuiz = {
+                    enemyName: enemyDef.name,
+                    enemyX: enemyX,
+                    enemyY: enemyY,
+                    word: randItem,
+                    feedback: null
+                };
+                state.mode = 'mini_quiz';
+                renderApp();
+            }
+        };
+
+        window.answerMiniQuiz = function(selectedType) {
+            if (state.miniQuiz.feedback) return; 
+
+            const isCorrect = selectedType === state.miniQuiz.word.type;
+            if (isCorrect) {
+                state.miniQuiz.feedback = { type: 'success', text: 'Tepat! Raksasa telah dihilangkan!' };
+                
+                let newMap = JSON.parse(JSON.stringify(state.mapState));
+                newMap[state.miniQuiz.enemyY][state.miniQuiz.enemyX] = 0;
+                
+                // Semak jika Pintu Sakti perlu dibuka (Untuk Tahap 5)
+                let enemiesLeft = 0;
+                for (let y = 0; y < newMap.length; y++) {
+                    for (let x = 0; x < newMap[y].length; x++) {
+                        if ([5, 8, 11].includes(newMap[y][x])) enemiesLeft++;
+                    }
+                }
+
+                if (enemiesLeft === 0) {
+                    for (let y = 0; y < newMap.length; y++) {
+                        for (let x = 0; x < newMap[y].length; x++) {
+                            if (newMap[y][x] === 13) {
+                                newMap[y][x] = 0; 
+                                state.floatingText = { text: "Pintu Terbuka! Teruskan!", color: 'bg-emerald-500 text-white px-4 py-2 rounded-full font-black shadow-lg text-lg' };
+                            }
+                        }
+                    }
+                }
+                
+                state.mapState = newMap;
+                renderApp();
+
+                setTimeout(() => {
+                    state.mode = 'explore';
+                    state.miniQuiz = null;
+                    if (state.floatingText && state.floatingText.text.includes("Pintu Terbuka")) {
+                        setTimeout(() => { state.floatingText = null; renderApp(); }, 2500);
+                    }
+                    renderApp();
+                }, 1500);
+            } else {
+                state.stats.hp -= 10;
+                state.miniQuiz.feedback = { type: 'error', text: 'Salah fungsi! Anda digigit (-10 HP)!' };
+                renderApp();
+                setTimeout(() => {
+                    if (state.stats.hp <= 0) {
+                        state.mode = 'gameover';
+                    } else {
+                        state.mode = 'explore';
+                    }
+                    state.miniQuiz = null;
+                    renderApp();
+                }, 1500);
+            }
+        };
+
+        // --- BATTLE ---
+        window.handleBattleWordSelect = function(uid) {
+            uid = parseFloat(uid); 
+            if (state.battleSelection.includes(uid)) {
+                state.battleSelection = state.battleSelection.filter(id => id !== uid);
+            } else if (state.battleSelection.length < state.activeEnemy.requirement.length) {
+                state.battleSelection.push(uid);
+            }
+            renderApp();
+        };
+
+        window.executeAttack = function() {
+            const selectedItems = state.battleSelection.map(uid => state.inventory.find(item => item.uid === uid));
+            const selectedTypes = selectedItems.map(item => item.type);
+            const reqStr = JSON.stringify(state.activeEnemy.requirement);
+            const selStr = JSON.stringify(selectedTypes);
+
+            if (selStr === reqStr) {
+                const damage = state.activeEnemy.requirement.length * 30;
+                state.battleMessage = `✨ HEBAT! Ayat tepat! ${state.activeEnemy.name} hilang ${damage} HP!`;
+                
+                let newHp = state.activeEnemy.currentHp - damage;
+                if (newHp <= 0) {
+                    setTimeout(() => {
+                        state.mode = state.activeEnemy.type === 'boss' ? 'victory' : 'explore';
+                        
+                        let newMap = JSON.parse(JSON.stringify(state.mapState));
+                        newMap[state.activeEnemy.pos.y][state.activeEnemy.pos.x] = 0; 
+                        
+                        let enemiesLeft = 0;
+                        for (let y = 0; y < newMap.length; y++) {
+                            for (let x = 0; x < newMap[y].length; x++) {
+                                if ([5, 8, 11].includes(newMap[y][x])) enemiesLeft++;
+                            }
+                        }
+
+                        if (enemiesLeft === 0) {
+                            for (let y = 0; y < newMap.length; y++) {
+                                for (let x = 0; x < newMap[y].length; x++) {
+                                    if (newMap[y][x] === 13) {
+                                        newMap[y][x] = 0; 
+                                        state.floatingText = { text: "Pintu Terbuka! +50 XP", color: 'bg-emerald-500 text-white px-4 py-2 rounded-full font-black shadow-lg text-lg' };
+                                    }
+                                }
+                            }
+                        }
+                        
+                        if (!state.floatingText) {
+                            state.floatingText = { text: "Tahniah! +50 XP", color: 'text-blue-500 text-2xl font-black' };
+                        }
+                        
+                        state.mapState = newMap;
+                        let newXp = state.stats.xp + 50;
+                        window.updateStudentProgress({ rpgXp: newXp }); 
+                        state.stats.xp = newXp;
+                        state.stats.hp = Math.min(state.stats.maxHp, state.stats.hp + 20);
+                        
+                        setTimeout(() => { state.floatingText = null; renderApp(); }, 2500);
+                        renderApp();
+                    }, 1500);
+                }
+                state.activeEnemy.currentHp = newHp;
+                state.battleSelection = [];
+            } else {
+                const enemyDmg = 20;
+                state.battleMessage = `❌ Oops! Susunan ayat salah! ${state.activeEnemy.name} membalas! -${enemyDmg} HP`;
+                let newHp = state.stats.hp - enemyDmg;
+                state.stats.hp = newHp;
+                if (newHp <= 0) {
+                    setTimeout(() => { state.mode = 'gameover'; renderApp(); }, 1000);
+                }
+                state.battleSelection = [];
+            }
+            renderApp();
+        };
+
+        // --- TUTORIAL / NOTA ---
+        window.openNotes = function() {
+            state.showNotes = true;
+            state.notePhase = 0;
+            state.tutorialFeedback = null;
+            renderApp();
+        };
+
+        window.closeNotes = function() {
+            state.showNotes = false;
+            renderApp();
+        };
+
+        window.checkTutorialAnswer = function(isCorrect, element) {
+            if (isCorrect) {
+                state.tutorialFeedback = { type: 'success', text: "✨ Tepat sekali! Anda faham." };
+                state.tutorialProgress[state.notePhase] = true;
+                if(state.notePhase === 6) {
+                    state.isGameUnlocked = true;
+                    window.updateStudentProgress({ tutorialDone: true });
+                }
+            } else {
+                state.tutorialFeedback = { type: 'error', text: "❌ Oops, cuba fikirkan semula warna & fungsinya!" };
+            }
+            renderApp();
+        };
+
+        window.handlePhase5Click = function(word) {
+            if (!state.phase5Answers.includes(word)) {
+                state.phase5Answers.push(word);
+                if (state.phase5Answers.length === 4) {
+                    if (state.phase5Answers[0] === 'Ali' && state.phase5Answers[1] === 'mengayuh' && state.phase5Answers[2] === 'basikal' && state.phase5Answers[3] === 'ke taman') {
+                        window.checkTutorialAnswer(true);
+                    } else {
+                        window.checkTutorialAnswer(false);
+                        setTimeout(() => { state.phase5Answers = []; state.tutorialFeedback = null; renderApp(); }, 2000);
+                    }
+                }
+                renderApp();
+            }
+        };
+
+        window.prevNotePhase = function() {
+            state.notePhase = Math.max(0, state.notePhase - 1);
+            state.tutorialFeedback = null;
+            if(state.notePhase === 5) state.phase5Answers = [];
+            renderApp();
+        };
+
+        window.nextNotePhase = function() {
+            if (state.notePhase < 6) {
+                state.notePhase++;
+                state.tutorialFeedback = null;
+                if(state.notePhase === 5) state.phase5Answers = [];
+            } else {
+                state.showNotes = false;
+                state.mode = 'home';
+            }
+            renderApp();
+        };
+
+        // --- DAM ULAR ---
+        window.startDamUlar = function(numPlayers) {
+            state.slPlayers = Array.from({length: numPlayers}, (_, i) => ({
+                id: i,
+                name: `Pemain ${i + 1}`,
+                pos: 1,
+                prevPos: 1,
+                avatar: AVATARS[i]
+            }));
+            state.slTurn = 0;
+            state.slState = 'name_input';
+            state.slDice = null;
+            renderApp();
+        };
+
+        window.beginDamUlarPlay = function() {
+            state.slPlayers.forEach((p, i) => {
+                const input = document.getElementById(`slPlayerName_${i}`);
+                if (input && input.value.trim()) {
+                    p.name = input.value.trim();
+                } else {
+                    p.name = `Pemain ${i + 1}`;
+                }
+            });
+            state.slState = 'playing';
+            renderApp();
+        };
+
+        window.rollDice = function() {
+            if (state.slIsRolling || state.slActiveChallenge) return;
+            state.slIsRolling = true;
+            let rolls = 0;
+            renderApp(); 
+
+            const interval = setInterval(() => {
+                rolls++;
+                const diceEl = document.getElementById('sl-dice-display');
+                if(diceEl) {
+                    diceEl.innerText = Math.floor(Math.random() * 6) + 1;
+                }
+
+                if (rolls > 10) {
+                    clearInterval(interval);
+                    const finalRoll = Math.floor(Math.random() * 6) + 1;
+                    state.slDice = finalRoll;
+                    state.slIsRolling = false;
+                    
+                    let p = state.slPlayers[state.slTurn];
+                    p.prevPos = p.pos; 
+                    
+                    let nextPos = p.pos + finalRoll;
+                    if (nextPos > state.slBoardSize) nextPos = state.slBoardSize; 
+                    
+                    p.pos = nextPos; 
+                    renderApp(); 
+
+                    setTimeout(() => {
+                        triggerSlChallenge();
+                    }, 600);
+                }
+            }, 100);
+        };
+
+        function triggerSlChallenge() {
+            const randomPuzzle = SL_CHALLENGES[Math.floor(Math.random() * SL_CHALLENGES.length)];
+            
+            if (randomPuzzle.type === 'susun') {
+                const shuffledWords = [...randomPuzzle.words].sort(() => Math.random() - 0.5);
+                state.slActiveChallenge = { puzzle: { ...randomPuzzle, words: shuffledWords } };
+            } else {
+                // Untuk Kuiz
+                state.slActiveChallenge = { puzzle: randomPuzzle };
+            }
+            
+            state.slSelection = [];
+            state.slMessage = 'Selesaikan cabaran untuk sahkan kedudukan!';
+            renderApp();
+        }
+
+        window.handleSlWordSelect = function(id) {
+            if (state.slSelection.includes(id)) {
+                state.slSelection = state.slSelection.filter(selId => selId !== id);
+            } else if (state.slSelection.length < state.slActiveChallenge.puzzle.pattern.length) {
+                state.slSelection.push(id);
+            }
+            renderApp();
+        };
+
+        window.checkSlAnswer = function() {
+            const ch = state.slActiveChallenge;
+            const selectedTypes = state.slSelection.map(id => ch.puzzle.words.find(w => w.id === id).type);
+            const isCorrect = JSON.stringify(selectedTypes) === JSON.stringify(ch.puzzle.pattern);
+            processSlResult(isCorrect);
+        };
+
+        window.answerSlKuiz = function(idx) {
+            const isCorrect = idx === state.slActiveChallenge.puzzle.answer;
+            processSlResult(isCorrect);
+        };
+
+        function processSlResult(isCorrect) {
+            let p = state.slPlayers[state.slTurn];
+            const cfg = SL_CONFIG[state.slBoardSize];
+
+            if (isCorrect) {
+                state.slMessage = '✨ Tepat! Kedudukan disahkan.';
+                renderApp();
+                
+                setTimeout(() => { 
+                    if (cfg.ladders[p.pos]) {
+                        p.pos = cfg.ladders[p.pos];
+                        state.slMessage = '🪜 Anda naik tangga!';
+                        renderApp();
+                        setTimeout(() => nextTurnCheck(p), 1500);
+                    } else if (cfg.snakes[p.pos]) {
+                        p.pos = cfg.snakes[p.pos];
+                        state.slMessage = '🐍 Alamak, turun ular!';
+                        renderApp();
+                        setTimeout(() => nextTurnCheck(p), 1500);
+                    } else {
+                        nextTurnCheck(p);
+                    }
+                }, 1500);
+            } else {
+                state.slMessage = '❌ Salah! Anda kembali ke petak asal.';
+                renderApp();
+                setTimeout(() => { 
+                    p.pos = p.prevPos; 
+                    state.slActiveChallenge = null; 
+                    state.slTurn = (state.slTurn + 1) % state.slPlayers.length;
+                    renderApp(); 
+                }, 1500); 
+            }
+        }
+
+        function nextTurnCheck(player) {
+            state.slActiveChallenge = null; 
+            if (player.pos === state.slBoardSize) {
+                state.mode = 'victory';
+                const currentWins = state.studentData.find(s => s.name === state.currentUser)?.damUlarWins || 0;
+                window.updateStudentProgress({ damUlarWins: currentWins + 1 }); 
+            } else {
+                state.slTurn = (state.slTurn + 1) % state.slPlayers.length; 
+            }
+            renderApp();
+        }
+
+        // --- CHASING AI LOOP ---
+        setInterval(() => {
+            if (state.mode !== 'explore' || state.showNotes) return;
+
+            let battleTriggered = null;
+            let hasMoved = false;
+
+            const enemies = [];
+            for (let y = 0; y < state.mapState.length; y++) {
+                for (let x = 0; x < state.mapState[y].length; x++) {
+                    if ([5, 8, 11].includes(state.mapState[y][x])) enemies.push({ x, y, id: state.mapState[y][x] });
+                }
+            }
+
+            enemies.forEach(enemy => {
+                const entityDef = ENTITIES[enemy.id];
+                
+                const dx = state.playerPos.x - enemy.x;
+                const dy = state.playerPos.y - enemy.y;
+                const dist = Math.abs(dx) + Math.abs(dy);
+
+                if (dist > 0 && dist <= 4) {
+                    let nextX = enemy.x; let nextY = enemy.y;
+                    if (Math.abs(dx) > Math.abs(dy)) { nextX += dx > 0 ? 1 : -1; } 
+                    else { nextY += dy > 0 ? 1 : -1; }
+
+                    if (nextX === state.playerPos.x && nextY === state.playerPos.y) {
+                        
+                        if (!checkHasRequiredCards(state.inventory, entityDef.requirement)) {
+                            triggerMiniQuiz(entityDef, enemy.x, enemy.y);
+                            hasMoved = true;
+                        } else {
+                            battleTriggered = { ...entityDef, id: enemy.id, currentHp: entityDef.hp, pos: {x: enemy.x, y: enemy.y} };
+                        }
+                    } 
+                    else if (state.mapState[nextY] && state.mapState[nextY][nextX] === 0) {
+                        state.mapState[enemy.y][enemy.x] = 0;
+                        state.mapState[nextY][nextX] = enemy.id;
+                        hasMoved = true;
+                        enemy.x = nextX; enemy.y = nextY;
+                    }
+                }
+            });
+
+            if (battleTriggered) {
+                state.activeEnemy = battleTriggered;
+                state.battleSelection = [];
+                state.battleMessage = `Awas! ${battleTriggered.name} telah menerkam anda!`;
+                state.mode = 'battle';
+                renderApp();
+            } else if (hasMoved) {
+                renderApp();
+            }
+        }, 800);
+
+        // --- KEYBOARD LISTENER ---
+        document.addEventListener('keydown', (e) => {
+            if (state.mode !== 'explore' || state.showNotes) return;
+            switch (e.key) {
+                case 'ArrowUp': case 'w': window.movePlayer(0, -1); break;
+                case 'ArrowDown': case 's': window.movePlayer(0, 1); break;
+                case 'ArrowLeft': case 'a': window.movePlayer(-1, 0); break;
+                case 'ArrowRight': case 'd': window.movePlayer(1, 0); break;
+            }
+        });
+
+
+        // --- MAIN RENDER FUNCTION ---
+        function renderApp() {
+            const app = document.getElementById('app');
+            let html = '';
+
+            if (state.mode === 'login') {
+                html += `
+                <div class="absolute inset-0 z-50 bg-gradient-to-br from-indigo-500 via-sky-400 to-emerald-400 flex flex-col items-center justify-center p-6 animate-fade-in">
+                    <div class="absolute top-0 right-0 w-64 h-64 bg-white/10 rounded-full blur-3xl transform translate-x-1/2 -translate-y-1/2"></div>
+                    <div class="absolute bottom-0 left-0 w-80 h-80 bg-white/10 rounded-full blur-3xl transform -translate-x-1/3 translate-y-1/3"></div>
+
+                    <div class="bg-white/90 backdrop-blur-md p-8 md:p-12 rounded-[3rem] shadow-2xl border-4 border-white w-full max-w-md relative z-10 flex flex-col items-center">
+                        <div class="bg-sky-100 p-4 rounded-full mb-6 text-sky-500 shadow-inner">
+                            <i class="ph-fill ph-shield text-6xl"></i>
+                        </div>
+                        <h1 class="text-4xl font-black text-slate-800 mb-2 text-center">SELAMAT DATANG</h1>
+                        <p class="text-slate-500 font-medium mb-8 text-center">Sila tulis nama anda untuk mula bermain.</p>
+                        
+                        <div class="w-full space-y-4">
+                            <input type="text" id="loginInputStr" placeholder="Tulis Nama Anda..." class="w-full p-4 rounded-2xl bg-slate-100 border-2 border-slate-200 focus:border-sky-500 focus:bg-white text-xl font-bold text-slate-700 outline-none transition-all text-center shadow-inner" onkeydown="if(event.key==='Enter') loginStudent()" />
+                            <button onclick="loginStudent()" class="w-full py-4 bg-gradient-to-r from-sky-500 to-indigo-500 hover:from-sky-400 hover:to-indigo-400 text-white font-black text-xl rounded-2xl shadow-lg border-b-4 border-indigo-700 active:border-b-0 active:translate-y-1 transition-all flex justify-center items-center gap-2">
+                                MASUK KELAS <i class="ph-bold ph-caret-right text-2xl"></i>
+                            </button>
+                        </div>
+                    </div>
+
+                    <button onclick="setMode('teacher_auth')" class="mt-8 px-6 py-3 bg-white/20 hover:bg-white/30 backdrop-blur-sm text-white font-bold rounded-full transition-all flex items-center gap-2 border border-white/30 shadow-sm">
+                        <i class="ph-fill ph-users text-xl"></i> Mod Guru (PBD)
+                    </button>
+                </div>`;
+            }
+
+            else if (state.mode === 'teacher_auth') {
+                html += `
+                <div class="absolute inset-0 z-50 bg-slate-900 flex flex-col items-center justify-center p-6 animate-fade-in">
+                    <div class="bg-slate-800 p-8 rounded-3xl shadow-2xl border-2 border-slate-700 w-full max-w-sm flex flex-col items-center text-center">
+                        <div class="bg-rose-500/20 p-4 rounded-full mb-6 text-rose-500"><i class="ph-fill ph-key text-5xl"></i></div>
+                        <h2 class="text-2xl font-black text-white mb-2">Akses Guru</h2>
+                        <p class="text-slate-400 mb-6 text-sm">Masukkan PIN untuk melihat rekod murid. (PIN Demo: 1234)</p>
+                        
+                        <input id="teacherPinInput" type="password" placeholder="****" class="w-full p-4 rounded-xl bg-slate-900 border-2 border-slate-700 text-white text-center text-2xl tracking-widest outline-none focus:border-rose-500 mb-4" onkeydown="if(event.key==='Enter') checkTeacherPin()"/>
+                        <button onclick="checkTeacherPin()" class="w-full py-4 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-xl mb-4">Sahkan</button>
+                        <button onclick="setMode('login')" class="text-slate-400 font-bold hover:text-white">◀ Kembali</button>
+                    </div>
+                </div>`;
+            }
+
+            else if (state.mode === 'teacher_dashboard') {
+                html += `
+                <div class="absolute inset-0 z-50 bg-slate-50 flex flex-col animate-fade-in">
+                    <div class="bg-indigo-600 p-6 flex flex-col md:flex-row justify-between items-center text-white shrink-0 gap-4">
+                        <h2 class="text-2xl font-black flex items-center gap-3"><i class="ph-fill ph-activity text-3xl"></i> Papan Pemuka PBD (I-YAT)</h2>
+                        <div class="flex items-center gap-4">
+                            <label class="flex items-center gap-2 cursor-pointer bg-indigo-800 px-4 py-2 rounded-lg font-bold border border-indigo-400">
+                                <input type="checkbox" ${state.devMode ? 'checked' : ''} onchange="toggleDevMode()" class="w-5 h-5 accent-fuchsia-500">
+                                DEV MODE
+                            </label>
+                            <button onclick="setMode('login')" class="bg-white/20 hover:bg-white/30 px-4 py-2 rounded-lg font-bold flex items-center gap-2 transition-colors">◀ Log Keluar</button>
+                        </div>
+                    </div>
+                    
+                    <div class="flex-1 overflow-y-auto p-4 md:p-8 custom-scrollbar">
+                        <div class="bg-white p-6 rounded-3xl shadow-sm border border-slate-200 mb-6 flex flex-col md:flex-row gap-4 items-center">
+                            <div class="bg-indigo-100 p-4 rounded-full text-indigo-600 hidden md:block"><i class="ph-fill ph-user-plus text-3xl"></i></div>
+                            <div class="flex-1 w-full">
+                                <h3 class="font-bold text-slate-800 text-lg mb-1">Daftar Murid Baharu</h3>
+                                <p class="text-slate-500 text-sm mb-3">Masukkan nama murid ke dalam sistem.</p>
+                                <div class="flex gap-2">
+                                    <input id="newStudentInput" type="text" placeholder="Contoh: Amirul" class="flex-1 p-3 rounded-xl bg-slate-50 border border-slate-200 outline-none focus:border-indigo-500 focus:bg-white transition-all font-bold" onkeydown="if(event.key==='Enter') addStudent()"/>
+                                    <button onclick="addStudent()" class="bg-indigo-600 hover:bg-indigo-500 text-white px-6 py-3 rounded-xl font-bold transition-all active:scale-95 shadow-md flex items-center gap-2">Tambah</button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden">
+                            <div class="p-6 border-b border-slate-100 flex justify-between items-center bg-slate-50/50">
+                                <div>
+                                    <h3 class="font-bold text-slate-800 text-lg">Senarai Prestasi Murid</h3>
+                                </div>
+                                <div class="flex gap-2">
+                                    <button onclick="setMode('teacher_materials')" class="bg-purple-100 hover:bg-purple-200 text-purple-700 px-4 py-2 rounded-lg font-bold text-sm shadow-sm transition-all flex items-center gap-2">
+                                        <i class="ph-bold ph-books"></i> Bank Soalan
+                                    </button>
+                                    <button onclick="exportCSV()" class="bg-emerald-100 hover:bg-emerald-200 text-emerald-700 px-4 py-2 rounded-lg font-bold text-sm shadow-sm transition-all flex items-center gap-2">
+                                        <i class="ph-bold ph-download-simple"></i> Muat Turun CSV
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="overflow-x-auto">
+                                <table class="w-full text-left border-collapse min-w-[700px]">
+                                    <thead>
+                                        <tr class="bg-slate-100 text-slate-600 text-sm">
+                                            <th class="p-4 font-black">NAMA MURID</th>
+                                            <th class="p-4 font-black text-center">STATUS LATIHAN</th>
+                                            <th class="p-4 font-black text-center">SKOR KEMBARA</th>
+                                            <th class="p-4 font-black text-center">MENANG DAM</th>
+                                            <th class="p-4 font-black text-center">TINDAKAN GURU</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody class="divide-y divide-slate-100">
+                                        ${state.studentData.length === 0 ? `<tr><td colspan="5" class="p-8 text-center text-slate-400 font-bold">Belum ada murid yang berdaftar.</td></tr>` : state.studentData.map(s => `
+                                            <tr class="hover:bg-slate-50/50 transition-colors">
+                                                <td class="p-4 font-bold text-slate-800 flex items-center gap-3"><div class="w-10 h-10 bg-indigo-100 text-indigo-600 rounded-full flex items-center justify-center font-black">${s.name.charAt(0).toUpperCase()}</div>${s.name}</td>
+                                                <td class="p-4 text-center">${s.tutorialDone ? `<span class="inline-flex items-center gap-1 bg-emerald-100 text-emerald-700 px-3 py-1 rounded-full text-xs font-black"><i class="ph-fill ph-check-circle"></i> LULUS</span>` : `<span class="inline-flex items-center gap-1 bg-rose-100 text-rose-700 px-3 py-1 rounded-full text-xs font-black"><i class="ph-bold ph-x"></i> BELUM TAMAT</span>`}</td>
+                                                <td class="p-4 text-center"><div class="font-black text-sky-600 bg-sky-50 inline-block px-3 py-1 rounded-lg border border-sky-100">${s.rpgXp} XP <span class="text-xs text-sky-400 font-medium">(Lv ${Math.floor(s.rpgXp/100)+1})</span></div></td>
+                                                <td class="p-4 text-center">${s.damUlarWins > 0 ? `<span class="font-black text-amber-600 flex items-center justify-center gap-1"><i class="ph-fill ph-trophy"></i> ${s.damUlarWins} Kali</span>` : `<span class="text-slate-400 font-bold">-</span>`}</td>
+                                                <td class="p-4 text-center space-x-2">
+                                                    <button onclick="unlockStudent('${s.name}')" class="bg-purple-100 hover:bg-purple-200 text-purple-700 px-3 py-2 rounded-lg shadow-sm text-sm font-bold transition-all" title="Buka Akses Penuh (Dev)"><i class="ph-fill ph-unlock"></i></button>
+                                                    <button onclick="resetStudent('${s.name}')" class="bg-amber-100 hover:bg-amber-200 text-amber-700 px-3 py-2 rounded-lg shadow-sm text-sm font-bold transition-all" title="Reset Kemajuan"><i class="ph-bold ph-arrows-counter-clockwise"></i></button>
+                                                    <button onclick="deleteStudent('${s.name}')" class="bg-rose-100 hover:bg-rose-200 text-rose-700 px-3 py-2 rounded-lg shadow-sm text-sm font-bold transition-all" title="Buang Murid"><i class="ph-fill ph-trash"></i></button>
+                                                </td>
+                                            </tr>
+                                        `).join('')}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                </div>`;
+            }
+
+            else if (state.mode === 'teacher_materials') {
+                let wordPoolsHtml = `
+                    <div class="mb-8">
+                        <h3 class="text-xl font-black text-slate-800 mb-4 border-b-2 border-slate-200 pb-2">1. Pangkalan Kata (Zon Kembara RPG)</h3>
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div class="bg-blue-50 p-4 rounded-xl border border-blue-200 shadow-sm">
+                                <p class="font-bold text-blue-700 mb-3 flex items-center gap-2">👤 SUBJEK (S)</p>
+                                <div class="flex flex-wrap gap-2">${WORD_POOLS.S.map(w => `<span class="bg-white text-blue-600 px-3 py-1.5 rounded-lg shadow-sm text-sm font-bold border border-blue-100">${w}</span>`).join('')}</div>
+                            </div>
+                            <div class="bg-rose-50 p-4 rounded-xl border border-rose-200 shadow-sm">
+                                <p class="font-bold text-rose-700 mb-3 flex items-center gap-2">🏃 KATA KERJA (K)</p>
+                                <div class="flex flex-wrap gap-2">${WORD_POOLS.K.map(w => `<span class="bg-white text-rose-600 px-3 py-1.5 rounded-lg shadow-sm text-sm font-bold border border-rose-100">${w}</span>`).join('')}</div>
+                            </div>
+                            <div class="bg-emerald-50 p-4 rounded-xl border border-emerald-200 shadow-sm">
+                                <p class="font-bold text-emerald-700 mb-3 flex items-center gap-2">🎯 OBJEK (O)</p>
+                                <div class="flex flex-wrap gap-2">${WORD_POOLS.O.map(w => `<span class="bg-white text-emerald-600 px-3 py-1.5 rounded-lg shadow-sm text-sm font-bold border border-emerald-100">${w}</span>`).join('')}</div>
+                            </div>
+                            <div class="bg-amber-50 p-4 rounded-xl border border-amber-200 shadow-sm">
+                                <p class="font-bold text-amber-700 mb-3 flex items-center gap-2">✨ PELUASAN (P)</p>
+                                <div class="flex flex-wrap gap-2">${WORD_POOLS.P.map(w => `<span class="bg-white text-amber-600 px-3 py-1.5 rounded-lg shadow-sm text-sm font-bold border border-amber-100">${w}</span>`).join('')}</div>
+                            </div>
+                        </div>
+                    </div>
+                `;
+
+                let portalQuizzesHtml = `
+                    <div class="mb-8">
+                        <h3 class="text-xl font-black text-slate-800 mb-4 border-b-2 border-slate-200 pb-2">2. Pengurusan Soalan Penjaga Portal</h3>
+                        <p class="text-slate-500 mb-4 font-bold text-sm">Guru boleh menambah, mengedit, atau membuang soalan yang disoal sebelum murid beralih ke tahap seterusnya.</p>
+                        <div class="space-y-4">
+                            ${Object.keys(state.portalQuizzes).map(level => `
+                                <div class="bg-indigo-50 p-4 rounded-xl border border-indigo-200">
+                                    <div class="flex justify-between items-center mb-3">
+                                        <p class="font-black text-indigo-700">Dari Tahap ${parseInt(level)+1} ke Tahap ${parseInt(level)+2}</p>
+                                        <button onclick="addPortalQuiz(${level})" class="bg-indigo-600 hover:bg-indigo-500 text-white px-3 py-1.5 rounded-lg text-xs font-bold shadow-sm transition-all flex items-center gap-1">+ Tambah Soalan</button>
+                                    </div>
+                                    <ul class="space-y-3">
+                                        ${state.portalQuizzes[level].map((q, idx) => `
+                                            <li class="bg-white p-4 rounded-xl shadow-sm border border-indigo-100">
+                                                <div class="flex justify-between items-start gap-4">
+                                                    <p class="font-bold text-slate-700 text-sm mb-3 flex-1"><span class="text-indigo-400">S${idx+1}:</span> ${q.question.replace(/\n/g, '<br/>')}</p>
+                                                    <div class="flex gap-2 shrink-0">
+                                                        <button onclick="openEditPortalQuiz(${level}, ${idx})" class="text-indigo-500 hover:text-white hover:bg-indigo-500 bg-indigo-50 p-2 rounded-lg transition-colors" title="Edit Soalan"><i class="ph-bold ph-pencil-simple"></i></button>
+                                                        <button onclick="deletePortalQuiz(${level}, ${idx})" class="text-rose-500 hover:text-white hover:bg-rose-500 bg-rose-50 p-2 rounded-lg transition-colors" title="Buang Soalan"><i class="ph-bold ph-trash"></i></button>
+                                                    </div>
+                                                </div>
+                                                <div class="flex flex-wrap gap-2">
+                                                    ${q.options.map((opt, i) => `
+                                                        <span class="px-3 py-1.5 rounded-lg text-xs font-bold ${i === q.answer ? 'bg-emerald-500 text-white shadow-md' : 'bg-slate-100 text-slate-500 border border-slate-200'}">${opt} ${i === q.answer ? '✓ Jawapan' : ''}</span>
+                                                    `).join('')}
+                                                </div>
+                                            </li>
+                                        `).join('')}
+                                        ${state.portalQuizzes[level].length === 0 ? '<p class="text-slate-400 text-sm italic font-medium p-2 text-center bg-white rounded-lg border border-slate-200">Tiada soalan. Sila tambah soalan baharu.</p>' : ''}
+                                    </ul>
+                                </div>
+                            `).join('')}
+                        </div>
+                    </div>
+                `;
+
+                let slChallengesHtml = `
+                    <div class="mb-8">
+                        <h3 class="text-xl font-black text-slate-800 mb-4 border-b-2 border-slate-200 pb-2">3. Cabaran Dam Ular (Bina Ayat)</h3>
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            ${SL_CHALLENGES.map((ch, idx) => `
+                                <div class="bg-slate-50 p-4 rounded-xl border border-slate-200 shadow-sm">
+                                    <p class="font-black text-slate-700 mb-3">Set Soalan ${idx+1} <span class="bg-slate-200 px-2 py-1 rounded-md text-xs font-bold text-slate-600 ml-2 tracking-widest">${ch.pattern.join(' + ')}</span></p>
+                                    <div class="flex flex-wrap gap-2">
+                                        ${ch.words.map(w => `<span class="px-3 py-1.5 rounded-lg text-xs font-bold shadow-sm ${w.color}">${w.text} (${w.type})</span>`).join('')}
+                                    </div>
+                                </div>
+                            `).join('')}
+                        </div>
+                    </div>
+                `;
+
+                html += `
+                <div class="absolute inset-0 z-50 bg-slate-50 flex flex-col animate-fade-in">
+                    <div class="bg-indigo-600 p-6 flex justify-between items-center text-white shrink-0">
+                        <h2 class="text-2xl font-black flex items-center gap-3"><i class="ph-fill ph-books text-3xl"></i> Pusat Sumber Bahan & Soalan</h2>
+                        <button onclick="setMode('teacher_dashboard')" class="bg-white/20 hover:bg-white/30 px-4 py-2 rounded-lg font-bold flex items-center gap-2 transition-colors">◀ Kembali</button>
+                    </div>
+                    <div class="flex-1 overflow-y-auto p-4 md:p-8 custom-scrollbar">
+                        <div class="bg-white p-6 md:p-8 rounded-3xl shadow-sm border border-slate-200 max-w-5xl mx-auto">
+                            <div class="bg-indigo-50 border border-indigo-200 text-indigo-700 p-4 rounded-xl mb-8 font-bold flex items-center gap-3">
+                                <i class="ph-fill ph-info text-3xl"></i>
+                                Halaman ini memaparkan semua senarai Pangkalan Kata rawak, soalan Ujian Penjaga Portal, dan set cabaran Dam Ular yang dijana di dalam sistem untuk rujukan mudah para guru.
+                            </div>
+                            ${wordPoolsHtml}
+                            ${portalQuizzesHtml}
+                            ${slChallengesHtml}
+                        </div>
+                    </div>
+                </div>`;
+            }
+
+            else if (state.mode === 'teacher_edit_portal' && state.editData) {
+                html += `
+                <div class="absolute inset-0 z-50 bg-slate-50 flex flex-col animate-fade-in">
+                    <div class="bg-indigo-600 p-6 flex justify-between items-center text-white shrink-0">
+                        <h2 class="text-2xl font-black flex items-center gap-3"><i class="ph-fill ph-pencil-simple text-3xl"></i> Edit Soalan Portal (Tahap ${state.editData.level + 1})</h2>
+                        <button onclick="setMode('teacher_materials')" class="bg-white/20 hover:bg-white/30 px-4 py-2 rounded-lg font-bold flex items-center gap-2 transition-colors">◀ Batal</button>
+                    </div>
+                    <div class="flex-1 overflow-y-auto p-4 md:p-8 flex justify-center items-start">
+                        <div class="bg-white p-6 md:p-8 rounded-3xl shadow-xl border border-slate-200 w-full max-w-2xl">
+                            <div class="space-y-6">
+                                <div>
+                                    <label class="block font-black text-slate-700 mb-2 uppercase tracking-widest text-sm">Teks Soalan:</label>
+                                    <textarea id="edit_q" placeholder="Masukkan soalan anda di sini..." class="w-full bg-slate-50 border-2 border-slate-200 rounded-2xl p-4 min-h-[120px] outline-none focus:border-indigo-500 text-slate-800 font-bold transition-colors resize-y">${state.editData.question}</textarea>
+                                </div>
+                                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                    ${state.editData.options.map((opt, i) => `
+                                        <div>
+                                            <label class="block font-black text-slate-500 text-xs mb-2 uppercase tracking-widest">Pilihan Jawapan ${i + 1}:</label>
+                                            <input type="text" id="edit_o${i}" value="${opt}" class="w-full bg-slate-50 border-2 border-slate-200 rounded-xl p-4 outline-none focus:border-indigo-500 text-slate-800 font-bold transition-colors">
+                                        </div>
+                                    `).join('')}
+                                </div>
+                                <div>
+                                    <label class="block font-black text-slate-700 mb-2 mt-4 uppercase tracking-widest text-sm">Pilih Jawapan Yang Betul:</label>
+                                    <select id="edit_ans" class="w-full bg-slate-100 border-2 border-slate-200 rounded-xl p-4 outline-none focus:border-emerald-500 text-slate-800 font-black cursor-pointer appearance-none">
+                                        ${state.editData.options.map((opt, i) => `
+                                            <option value="${i}" ${i === state.editData.answer ? 'selected' : ''}>Pilihan ${i + 1} (Jawapan Sebenar)</option>
+                                        `).join('')}
+                                    </select>
+                                </div>
+                                <div class="pt-6 border-t-2 border-slate-100">
+                                    <button onclick="savePortalQuiz()" class="w-full bg-emerald-500 hover:bg-emerald-400 text-white font-black text-xl py-4 rounded-2xl shadow-lg border-b-4 border-emerald-700 active:border-b-0 active:translate-y-1 transition-all flex justify-center items-center gap-2">
+                                        <i class="ph-bold ph-floppy-disk text-2xl"></i> SIMPAN SOALAN
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>`;
+            }
+
+            else if (state.mode === 'home') {
+                html += `
+                <div class="absolute inset-0 z-40 bg-gradient-to-b from-sky-300 via-sky-100 to-lime-200 flex flex-col items-center justify-center p-6 animate-fade-in overflow-hidden">
+                    <div class="absolute top-4 left-4 z-50"><button onclick="setMode('login')" class="bg-white/80 hover:bg-white backdrop-blur-sm px-4 py-2.5 rounded-2xl flex items-center gap-2 shadow-sm border-2 border-white font-bold text-slate-600 transition-all active:scale-95">◀ Kembali</button></div>
+                    <div class="absolute top-4 right-4 z-50">
+                        <div class="bg-white/60 backdrop-blur-sm p-2 pr-4 rounded-full flex items-center gap-3 shadow-sm border border-white">
+                            <div class="bg-sky-500 text-white w-8 h-8 rounded-full flex items-center justify-center font-black">${state.currentUser.charAt(0).toUpperCase()}</div>
+                            <span class="font-bold text-slate-700 mr-2">${state.currentUser}</span>
+                            <button onclick="setMode('login')" class="text-rose-500 hover:text-rose-600 bg-rose-50 p-1.5 rounded-full" title="Tukar Pemain"><i class="ph-bold ph-sign-out"></i></button>
+                        </div>
+                    </div>
+
+                    <div class="absolute top-10 left-10 text-6xl opacity-70 animate-wiggle" style="animation-duration: 4s;">☁️</div>
+                    <div class="absolute top-24 right-16 text-8xl opacity-60 animate-wiggle" style="animation-duration: 5s;">☁️</div>
+                    <div class="absolute bottom-20 left-20 text-5xl opacity-50 animate-wiggle" style="animation-duration: 6s;">☁️</div>
+
+                    <div class="relative z-10 flex flex-col items-center w-full max-w-5xl mt-8">
+                        <div class="text-[100px] md:text-[120px] drop-shadow-[0_15px_15px_rgba(0,0,0,0.2)] animate-wiggle mb-2" style="animation-duration: 2s;">🦸‍♂️</div>
+                        <h1 class="text-5xl md:text-7xl font-black text-transparent bg-clip-text bg-gradient-to-b from-amber-400 to-orange-600 mb-2 drop-shadow-lg text-center leading-tight">I-YAT</h1>
+                        <p class="text-lg md:text-xl font-bold text-sky-700 mb-8 text-center bg-white/60 px-6 py-2 rounded-full border-4 border-white shadow-sm">Kembara Alam Aksara</p>
+
+                        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 md:gap-4 w-full px-4 max-w-4xl">
+                            <!-- Butang Nota -->
+                            <button onclick="openNotes()" class="bg-white hover:bg-slate-50 border-b-8 border-slate-200 p-4 rounded-3xl shadow-xl transition-all active:translate-y-2 active:border-b-0 flex flex-col items-center justify-center gap-2 group">
+                                <div class="bg-indigo-100 p-3 rounded-full group-hover:scale-110 transition-transform shadow-inner text-indigo-500"><i class="ph-fill ph-book-open text-3xl"></i></div>
+                                <span class="text-lg font-black text-slate-700 text-center">Latihan Nota</span>
+                            </button>
+
+                            <!-- Butang Makmal AI ✨ -->
+                            <button onclick="setMode('ai_lab')" class="bg-gradient-to-t from-purple-500 to-fuchsia-400 hover:from-purple-400 hover:to-fuchsia-300 border-b-8 border-purple-700 p-4 rounded-3xl shadow-xl transition-all active:translate-y-2 active:border-b-0 flex flex-col items-center justify-center gap-2 group">
+                                <div class="bg-white/20 p-3 rounded-full group-hover:scale-110 transition-transform shadow-inner text-white"><i class="ph-fill ph-sparkle text-3xl"></i></div>
+                                <span class="text-lg font-black text-white text-center">Makmal AI ✨</span>
+                            </button>
+
+                            <!-- Butang RPG Kembara -->
+                            <button onclick="${state.isGameUnlocked ? "setMode('explore')" : ""}" class="p-4 rounded-3xl shadow-xl transition-all flex flex-col items-center justify-center gap-2 group ${state.isGameUnlocked ? 'bg-gradient-to-t from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 border-b-8 border-teal-700 active:translate-y-2 active:border-b-0 cursor-pointer' : 'bg-slate-300 border-b-8 border-slate-400 opacity-80 cursor-not-allowed'}">
+                                <div class="${state.isGameUnlocked ? 'bg-white/20' : 'bg-slate-400'} p-3 rounded-full group-hover:scale-110 transition-transform shadow-inner text-white">${state.isGameUnlocked ? '<i class="ph-fill ph-sword text-3xl"></i>' : '<i class="ph-fill ph-lock-key text-3xl"></i>'}</div>
+                                <div class="text-center"><span class="text-lg font-black text-white block leading-none">RPG Kembara</span>${!state.isGameUnlocked ? '<span class="text-[9px] font-bold text-slate-100">Selesaikan nota dahulu</span>' : ''}</div>
+                            </button>
+
+                            <!-- Butang Dam Ular -->
+                            <button onclick="${state.isGameUnlocked ? "setMode('dam_ular')" : ""}" class="p-4 rounded-3xl shadow-xl transition-all flex flex-col items-center justify-center gap-2 group ${state.isGameUnlocked ? 'bg-gradient-to-t from-rose-500 to-orange-400 hover:from-rose-400 hover:to-orange-300 border-b-8 border-orange-700 active:translate-y-2 active:border-b-0 cursor-pointer' : 'bg-slate-300 border-b-8 border-slate-400 opacity-80 cursor-not-allowed'}">
+                                <div class="${state.isGameUnlocked ? 'bg-white/20' : 'bg-slate-400'} p-3 rounded-full group-hover:scale-110 transition-transform shadow-inner text-white flex gap-1">${state.isGameUnlocked ? '<i class="ph-fill ph-game-controller text-3xl"></i>' : '<i class="ph-fill ph-lock-key text-3xl"></i>'}</div>
+                                <div class="text-center"><span class="text-lg font-black text-white block leading-none">Dam Ular</span>${!state.isGameUnlocked ? '<span class="text-[9px] font-bold text-slate-100">Selesaikan nota dahulu</span>' : ''}</div>
+                            </button>
+                        </div>
+                    </div>
+                </div>`;
+            }
+
+            else if (state.mode === 'ai_lab') {
+                html += `
+                <div class="absolute inset-0 z-50 bg-gradient-to-br from-fuchsia-500 via-purple-500 to-indigo-500 flex flex-col animate-fade-in">
+                    <div class="p-4 z-20 flex justify-between items-center shrink-0 w-full">
+                        <button onclick="setMode('home')" class="bg-white/20 hover:bg-white/30 backdrop-blur-md border border-white/40 px-4 py-2 rounded-xl font-bold text-white transition-all active:scale-95 flex items-center gap-2 shadow-lg">◀ Kembali</button>
+                        <h2 class="font-black text-xl text-white flex items-center gap-2 drop-shadow-md"><i class="ph-fill ph-sparkle text-yellow-300"></i> MAKMAL AI</h2>
+                    </div>
+
+                    <div class="flex-1 overflow-y-auto custom-scrollbar p-4 md:p-8 flex flex-col items-center">
+                        <div class="bg-white/95 backdrop-blur-md p-6 md:p-8 rounded-[2rem] shadow-2xl border-4 border-white w-full max-w-4xl text-center my-auto relative">
+                            
+                            <div class="inline-block bg-purple-100 p-4 rounded-full mb-4 text-purple-600 shadow-inner">
+                                <i class="ph-fill ph-magic-wand text-5xl"></i>
+                            </div>
+                            <h2 class="text-3xl font-black text-slate-800 mb-2">Penilai Ayat Pintar ✨</h2>
+                            <p class="text-slate-500 font-bold mb-6">Taip ayat rekaan anda di bawah. Cikgu Izzat akan menganalisis strukturnya!</p>
+                            
+                            <!-- Bantuan Idea (Contoh Pantas) -->
+                            <div class="mb-4 text-left">
+                                <span class="text-sm font-black text-slate-400 uppercase tracking-widest mb-2 block"><i class="ph-bold ph-lightbulb"></i> Bantuan Idea (Klik untuk uji):</span>
+                                <div class="flex flex-wrap gap-2">
+                                    <button onclick="window.setAiInputAndTest('Ali tidur.')" class="bg-fuchsia-100 hover:bg-fuchsia-200 text-fuchsia-700 px-3 py-1.5 rounded-lg text-sm font-bold border border-fuchsia-200 transition-colors">Ali tidur.</button>
+                                    <button onclick="window.setAiInputAndTest('Kucing makan ikan.')" class="bg-fuchsia-100 hover:bg-fuchsia-200 text-fuchsia-700 px-3 py-1.5 rounded-lg text-sm font-bold border border-fuchsia-200 transition-colors">Kucing makan ikan.</button>
+                                    <button onclick="window.setAiInputAndTest('Burung terbang tinggi di awan.')" class="bg-fuchsia-100 hover:bg-fuchsia-200 text-fuchsia-700 px-3 py-1.5 rounded-lg text-sm font-bold border border-fuchsia-200 transition-colors">Burung terbang tinggi di awan.</button>
+                                </div>
+                            </div>
+
+                            <div class="flex flex-col md:flex-row gap-2 mb-6">
+                                <div class="flex-1 relative">
+                                    <input id="aiSentenceInput" type="text" placeholder="Cth: Siti membaca buku cerita di perpustakaan." value="${state.aiInputText}" oninput="state.aiInputText = this.value" onkeydown="if(event.key==='Enter') analyzeSentenceWithAI()" class="w-full p-4 rounded-2xl bg-slate-50 border-2 border-slate-200 focus:border-purple-500 outline-none text-lg font-bold text-slate-700 transition-all shadow-inner placeholder:text-slate-400 placeholder:font-normal">
+                                    ${state.aiInputText ? `<button onclick="window.clearAiLab()" class="absolute right-4 top-1/2 -translate-y-1/2 text-slate-400 hover:text-rose-500 bg-slate-200 hover:bg-rose-100 p-1.5 rounded-full transition-colors"><i class="ph-bold ph-x"></i></button>` : ''}
+                                </div>
+                                <button onclick="analyzeSentenceWithAI()" ${state.isAiLoading || !state.aiInputText ? 'disabled' : ''} class="bg-purple-600 hover:bg-purple-500 disabled:bg-slate-400 text-white px-6 md:px-8 py-4 rounded-2xl font-black text-lg transition-all active:scale-95 border-b-4 border-purple-800 active:border-b-0 active:translate-y-1 shadow-lg flex items-center justify-center gap-2 min-w-[120px]">
+                                    ${state.isAiLoading ? '<i class="ph-bold ph-spinner animate-spin text-2xl"></i>' : 'UJI <i class="ph-fill ph-paper-plane-right text-xl"></i>'}
+                                </button>
+                            </div>
+
+                            ${state.aiError ? `<div class="bg-rose-50 text-rose-600 border-2 border-rose-200 p-4 rounded-xl font-bold mb-4 animate-zoom-in">${state.aiError}</div>` : ''}
+
+                            ${state.aiResult ? `
+                            <div class="bg-slate-50 border-2 border-slate-200 p-6 rounded-2xl animate-fade-in text-left">
+                                <div class="flex items-center justify-between border-b-2 border-slate-200 pb-4 mb-4">
+                                    <div class="flex items-center gap-3">
+                                        ${state.aiResult.isValid ? 
+                                            '<div class="bg-emerald-100 text-emerald-600 p-2 rounded-full"><i class="ph-fill ph-check-circle text-2xl"></i></div> <span class="font-black text-xl text-emerald-700">Ayat SKOP yang Sah!</span>' : 
+                                            '<div class="bg-rose-100 text-rose-600 p-2 rounded-full"><i class="ph-bold ph-x text-2xl"></i></div> <span class="font-black text-xl text-rose-700">Struktur Belum Lengkap</span>'
+                                        }
+                                    </div>
+                                </div>
+                                
+                                <p class="text-slate-700 font-bold mb-6 italic bg-white p-4 rounded-xl border border-slate-200 shadow-sm text-lg">" ${state.aiResult.maklumBalas} "</p>
+                                
+                                <p class="text-xs font-black text-slate-400 mb-3 uppercase tracking-widest">Analisis Struktur:</p>
+                                <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
+                                    <div class="bg-blue-50 border-2 border-blue-200 p-4 rounded-xl flex flex-col">
+                                        <span class="font-black text-blue-400 text-xs mb-1">SUBJEK (S)</span>
+                                        ${state.aiResult.subjek ? `<span class="font-bold text-blue-700 text-lg">${state.aiResult.subjek}</span>` : `<span class="font-bold text-slate-400 italic bg-white/50 px-2 py-0.5 rounded-md border border-slate-200 w-max">Tiada</span>`}
+                                    </div>
+                                    <div class="bg-rose-50 border-2 border-rose-200 p-4 rounded-xl flex flex-col">
+                                        <span class="font-black text-rose-400 text-xs mb-1">KATA KERJA (K)</span>
+                                        ${state.aiResult.kataKerja ? `<span class="font-bold text-rose-700 text-lg">${state.aiResult.kataKerja}</span>` : `<span class="font-bold text-slate-400 italic bg-white/50 px-2 py-0.5 rounded-md border border-slate-200 w-max">Tiada</span>`}
+                                    </div>
+                                    <div class="bg-emerald-50 border-2 border-emerald-200 p-4 rounded-xl flex flex-col">
+                                        <span class="font-black text-emerald-400 text-xs mb-1">OBJEK (O)</span>
+                                        ${state.aiResult.objek ? `<span class="font-bold text-emerald-700 text-lg">${state.aiResult.objek}</span>` : `<span class="font-bold text-slate-400 italic bg-white/50 px-2 py-0.5 rounded-md border border-slate-200 w-max">Tiada</span>`}
+                                    </div>
+                                    <div class="bg-amber-50 border-2 border-amber-200 p-4 rounded-xl flex flex-col">
+                                        <span class="font-black text-amber-400 text-xs mb-1">PELUASAN (P)</span>
+                                        ${state.aiResult.peluasan ? `<span class="font-bold text-amber-700 text-lg">${state.aiResult.peluasan}</span>` : `<span class="font-bold text-slate-400 italic bg-white/50 px-2 py-0.5 rounded-md border border-slate-200 w-max">Tiada</span>`}
+                                    </div>
+                                </div>
+
+                                <!-- Cadangan AI -->
+                                ${state.aiResult.cadangan ? `
+                                <div class="bg-yellow-50 border-2 border-yellow-200 p-4 rounded-xl flex items-start gap-3 shadow-sm">
+                                    <i class="ph-fill ph-lightbulb text-yellow-500 text-3xl mt-1"></i>
+                                    <div>
+                                        <p class="font-black text-yellow-700 text-xs mb-1 uppercase tracking-widest">Cadangan Cikgu Izzat:</p>
+                                        <p class="font-bold text-yellow-800 text-base">${state.aiResult.cadangan}</p>
+                                    </div>
+                                </div>
+                                ` : ''}
+
+                            </div>
+                            ` : ''}
+                            
+                        </div>
+                    </div>
+                </div>`;
+            }
+
+            else if (state.mode === 'dam_ular') {
+                if (state.slState === 'setup') {
+                    html += `
+                    <div class="flex-1 bg-gradient-to-b from-sky-100 to-lime-100 flex flex-col animate-fade-in relative items-center justify-center p-6">
+                        <div class="absolute top-4 left-4 z-50"><button onclick="setMode('home')" class="bg-white/80 hover:bg-white backdrop-blur-sm px-4 py-2.5 rounded-2xl flex items-center gap-2 shadow-sm border-2 border-white font-bold text-slate-600 transition-all active:scale-95">◀ Kembali</button></div>
+                        <div class="bg-white p-8 rounded-[2rem] shadow-xl border-4 border-emerald-300 w-full max-w-md text-center">
+                            <i class="ph-fill ph-users-three text-6xl text-emerald-500 mb-4"></i>
+                            <h2 class="text-3xl font-black text-slate-800 mb-2">Dam Ular I-YAT</h2>
+                            
+                            <div class="mb-6 bg-emerald-50 p-4 rounded-2xl border-2 border-emerald-200 text-left">
+                                <p class="text-emerald-800 font-bold mb-3 text-sm">1. Pilih Saiz Papan (Masa Bermain):</p>
+                                <div class="flex justify-center gap-2">
+                                    <button onclick="state.slBoardSize = 25; renderApp();" class="flex-1 py-2 rounded-xl font-black transition-all border-b-4 active:border-b-0 active:translate-y-1 text-sm ${state.slBoardSize === 25 ? 'bg-emerald-500 border-emerald-700 text-white' : 'bg-white border-emerald-200 text-emerald-600'}">25 Petak<br/><span class="text-[10px] font-normal">Pantas</span></button>
+                                    <button onclick="state.slBoardSize = 50; renderApp();" class="flex-1 py-2 rounded-xl font-black transition-all border-b-4 active:border-b-0 active:translate-y-1 text-sm ${state.slBoardSize === 50 ? 'bg-emerald-500 border-emerald-700 text-white' : 'bg-white border-emerald-200 text-emerald-600'}">50 Petak<br/><span class="text-[10px] font-normal">Sederhana</span></button>
+                                    <button onclick="state.slBoardSize = 100; renderApp();" class="flex-1 py-2 rounded-xl font-black transition-all border-b-4 active:border-b-0 active:translate-y-1 text-sm ${state.slBoardSize === 100 ? 'bg-emerald-500 border-emerald-700 text-white' : 'bg-white border-emerald-200 text-emerald-600'}">100 Petak<br/><span class="text-[10px] font-normal">Lama</span></button>
+                                </div>
+                            </div>
+
+                            <p class="text-slate-500 font-bold mb-4 text-sm text-left">2. Pilih Bilangan Pemain:</p>
+                            <div class="grid grid-cols-2 gap-4">
+                                ${[1,2,3,4].map(num => `
+                                    <button onclick="startDamUlar(${num})" class="bg-slate-100 hover:bg-emerald-50 border-b-4 border-slate-300 hover:border-emerald-400 p-4 rounded-xl font-black text-xl text-slate-700 transition-all active:translate-y-1 active:border-b-0 flex flex-col items-center">
+                                        <span class="text-3xl mb-1">${AVATARS.slice(0, num).join('')}</span>
+                                        ${num} Pemain
+                                    </button>
+                                `).join('')}
+                            </div>
+                        </div>
+                    </div>`;
+                } 
+                else if (state.slState === 'name_input') {
+                    let inputsHtml = state.slPlayers.map((p, i) => `
+                        <div class="flex items-center gap-4 bg-slate-50 p-3 rounded-xl border border-slate-200 text-left">
+                            <div class="text-4xl drop-shadow-md">${p.avatar}</div>
+                            <input type="text" id="slPlayerName_${i}" placeholder="Nama Pemain / Kumpulan ${i + 1}" value="${p.name}" class="flex-1 p-3 rounded-lg border border-slate-300 outline-none focus:border-emerald-500 font-bold text-slate-700 w-full">
+                        </div>
+                    `).join('');
+
+                    html += `
+                    <div class="flex-1 bg-gradient-to-b from-sky-100 to-lime-100 flex flex-col animate-fade-in relative items-center justify-center p-6">
+                        <div class="absolute top-4 left-4 z-50"><button onclick="setMode('home')" class="bg-white/80 hover:bg-white backdrop-blur-sm px-4 py-2.5 rounded-2xl flex items-center gap-2 shadow-sm border-2 border-white font-bold text-slate-600 transition-all active:scale-95">◀ Kembali</button></div>
+                        <div class="bg-white p-8 rounded-[2rem] shadow-xl border-4 border-emerald-300 w-full max-w-md text-center">
+                            <i class="ph-fill ph-users-three text-6xl text-emerald-500 mb-4"></i>
+                            <h2 class="text-3xl font-black text-slate-800 mb-2">Nama Pemain</h2>
+                            <p class="text-slate-500 font-bold mb-6">Sila masukkan nama bagi setiap pemain atau kumpulan:</p>
+                            <div class="flex flex-col gap-3 mb-8">
+                                ${inputsHtml}
+                            </div>
+                            <button onclick="beginDamUlarPlay()" class="w-full py-4 bg-emerald-500 hover:bg-emerald-400 text-white font-black text-xl rounded-2xl shadow-lg border-b-4 border-emerald-700 active:border-b-0 active:translate-y-1 transition-all">MULA BERMAIN</button>
+                            <button onclick="state.slState='setup'; renderApp();" class="mt-4 font-bold text-slate-400 hover:text-slate-600">◀ Tukar Bilangan Pemain</button>
+                        </div>
+                    </div>`;
+                }
+                else if (state.slState === 'playing') {
+                    let slBoardHtml = '';
+                    const cfg = SL_CONFIG[state.slBoardSize];
+
+                    for (let row = cfg.rows - 1; row >= 0; row--) {
+                        const isEvenRow = row % 2 === 0;
+                        for (let col = 0; col < cfg.cols; col++) {
+                            let tileNum = isEvenRow ? row * cfg.cols + col + 1 : row * cfg.cols + (cfg.cols - 1 - col) + 1;
+                            let bg = tileNum % 2 === 0 ? 'bg-emerald-100' : 'bg-emerald-200';
+                            if (tileNum === state.slBoardSize) bg = 'bg-yellow-300 animate-pulse-fast';
+
+                            let playersOnTile = state.slPlayers.filter(p => p.pos === tileNum);
+                            let playersHtml = playersOnTile.map(p => `<span class="drop-shadow-md text-[10px] md:text-sm -m-1">${p.avatar}</span>`).join('');
+
+                            slBoardHtml += `
+                            <div class="relative flex flex-col items-center justify-center rounded-md md:rounded-lg border-b-2 border-slate-200 shadow-sm transition-all ${bg} w-full h-full aspect-square">
+                                <span class="absolute top-0.5 left-0.5 md:top-1 md:left-1 font-black text-slate-500/70 text-[8px] md:text-[10px] leading-none">${tileNum}</span>
+                                ${cfg.ladders[tileNum] ? '<span class="text-[10px] md:text-xs drop-shadow-md absolute bottom-0.5 right-0.5 opacity-50">🪜</span>' : ''}
+                                ${cfg.snakes[tileNum] ? '<span class="text-[10px] md:text-xs drop-shadow-md absolute bottom-0.5 right-0.5 opacity-50">🐍</span>' : ''}
+                                ${tileNum === state.slBoardSize ? '<span class="text-sm md:text-xl drop-shadow-md">🏆</span>' : ''}
+                                <div class="absolute inset-0 flex flex-wrap items-center justify-center z-10 gap-0 p-0.5 pointer-events-none">
+                                    ${playersHtml}
+                                </div>
+                            </div>`;
+                        }
+                    }
+
+                    let currentPlayer = state.slPlayers[state.slTurn];
+                    const gridClass = state.slBoardSize === 25 ? 'grid-cols-5 grid-rows-5' : 
+                                      state.slBoardSize === 50 ? 'grid-cols-10 grid-rows-5' : 
+                                      'grid-cols-10 grid-rows-10';
+
+                    html += `
+                    <div class="flex-1 bg-gradient-to-b from-sky-100 to-lime-100 flex flex-col relative overflow-hidden">
+                        <div class="bg-white/80 backdrop-blur-md p-4 flex justify-between items-center shadow-md shrink-0">
+                            <button onclick="setMode('home')" class="bg-white hover:bg-slate-50 border-2 border-slate-200 px-3 py-1.5 md:px-4 md:py-2 rounded-xl font-bold text-slate-600 transition-all active:scale-95 flex items-center gap-2 shadow-sm text-sm md:text-base">◀ Kembali</button>
+                            <h2 class="font-black text-lg md:text-2xl text-rose-500 flex items-center gap-2"><i class="ph-fill ph-game-controller"></i> DAM ULAR</h2>
+                            <div class="font-bold text-emerald-600 bg-emerald-100 px-2 py-1 md:px-3 md:py-1.5 rounded-full border border-emerald-300 text-xs md:text-sm truncate max-w-[120px] md:max-w-none">
+                                Giliran: ${currentPlayer.name} ${currentPlayer.avatar}
+                            </div>
+                        </div>
+
+                        <div class="flex-1 overflow-y-auto custom-scrollbar p-2 md:p-6 flex flex-col items-center justify-start relative">
+                            <div class="w-full max-w-[400px] md:max-w-[550px] grid ${gridClass} gap-0.5 md:gap-1 bg-white p-1 md:p-2 rounded-xl md:rounded-2xl border-4 md:border-8 border-emerald-400 shadow-2xl relative z-10 mx-auto my-auto">
+                                ${slBoardHtml}
+                            </div>
+
+                            ${state.slActiveChallenge ? `
+                            <div class="absolute inset-0 z-30 bg-slate-900/80 backdrop-blur-sm flex items-center justify-center p-4">
+                                <div class="bg-white max-w-lg w-full rounded-3xl border-8 border-white shadow-2xl overflow-hidden animate-zoom-in">
+                                    <div class="p-6 text-center text-white ${state.slMessage.includes('sahkan') ? 'bg-indigo-500' : state.slMessage.includes('tangga') || state.slMessage.includes('Tepat') ? 'bg-emerald-500' : 'bg-rose-500'}">
+                                        <h3 class="text-xl md:text-2xl font-black">${state.slMessage}</h3>
+                                    </div>
+                                    <div class="p-4 md:p-6 bg-slate-50 flex flex-col gap-4">
+                                        
+                                        ${state.slActiveChallenge.puzzle.type === 'susun' ? `
+                                            <!-- MOD SUSUN AYAT -->
+                                            <p class="font-bold text-slate-500 text-center text-sm md:text-base">Giliran ${currentPlayer.name} ${currentPlayer.avatar}.<br/>Bina ayat mengikut susunan: <span class="text-slate-700 bg-slate-200 px-2 py-1 rounded">${state.slActiveChallenge.puzzle.pattern.join(' + ')}</span></p>
+                                            <div class="min-h-[70px] border-4 border-dashed border-slate-300 bg-white rounded-2xl p-2 flex flex-wrap gap-2 items-center justify-center">
+                                                ${state.slSelection.length === 0 ? '<span class="text-slate-400 font-bold text-sm">Susun kad di sini...</span>' : state.slSelection.map(id => {
+                                                    const w = state.slActiveChallenge.puzzle.words.find(w => w.id === id);
+                                                    return `<span onclick="handleSlWordSelect('${id}')" class="px-3 py-1.5 md:px-4 md:py-2 rounded-xl text-white font-black shadow-md cursor-pointer text-sm md:text-base ${w.color}">${w.text}</span>`;
+                                                }).join('')}
+                                            </div>
+                                            <div class="flex flex-wrap gap-2 justify-center pt-2">
+                                                ${state.slActiveChallenge.puzzle.words.map(w => `
+                                                    <button onclick="handleSlWordSelect('${w.id}')" ${state.slSelection.includes(w.id) ? 'disabled' : ''} class="px-3 py-1.5 md:px-4 md:py-2 rounded-xl text-white font-black shadow-md border-b-4 active:translate-y-1 active:border-b-0 transition-all text-sm md:text-base ${state.slSelection.includes(w.id) ? 'bg-slate-200 border-slate-300 text-slate-400 shadow-none' : `${w.color} border-black/20 hover:-translate-y-1`}">${w.text}</button>
+                                                `).join('')}
+                                            </div>
+                                            <button onclick="checkSlAnswer()" ${state.slSelection.length !== state.slActiveChallenge.puzzle.pattern.length ? 'disabled' : ''} class="mt-4 w-full py-3 md:py-4 bg-indigo-500 hover:bg-indigo-400 disabled:bg-slate-300 text-white font-black text-lg md:text-xl rounded-2xl shadow-lg border-b-4 border-indigo-700 disabled:border-slate-400 active:border-b-0 active:translate-y-1">SAHKAN JAWAPAN</button>
+                                        ` : `
+                                            <!-- MOD KUIZ -->
+                                            <div class="text-center mb-2">
+                                                <span class="inline-block bg-indigo-100 text-indigo-700 px-3 py-1 rounded-full text-xs font-black mb-3 border border-indigo-200"><i class="ph-bold ph-question"></i> Kuiz Aneka Pilihan</span>
+                                                <p class="font-black text-slate-800 text-lg md:text-xl leading-snug">${state.slActiveChallenge.puzzle.question}</p>
+                                            </div>
+                                            <div class="grid grid-cols-1 md:grid-cols-2 gap-3 mt-2">
+                                                ${state.slActiveChallenge.puzzle.options.map((opt, idx) => `
+                                                    <button onclick="answerSlKuiz(${idx})" class="p-3 md:p-4 rounded-xl font-black text-sm md:text-base bg-white text-indigo-700 border-2 border-indigo-200 border-b-4 hover:bg-indigo-50 active:border-b-2 active:translate-y-1 transition-all shadow-sm">${opt}</button>
+                                                `).join('')}
+                                            </div>
+                                        `}
+                                        
+                                    </div>
+                                </div>
+                            </div>
+                            ` : ''}
+                        </div>
+
+                        <div class="bg-white border-t-4 border-slate-200 p-4 md:p-6 shrink-0 flex flex-col items-center shadow-[0_-10px_20px_rgba(0,0,0,0.05)] z-20">
+                            <div class="flex items-center gap-4 md:gap-6 mb-2">
+                                <div id="sl-dice-display" class="w-16 h-16 md:w-24 md:h-24 bg-rose-500 text-white rounded-2xl md:rounded-3xl flex items-center justify-center text-3xl md:text-5xl font-black shadow-inner border-4 border-rose-300 ${state.slIsRolling ? 'animate-[spin_0.2s_infinite]' : 'shadow-xl'}">${state.slDice || '?'}</div>
+                                <button onclick="rollDice()" ${state.slIsRolling || state.slActiveChallenge ? 'disabled' : ''} class="px-6 py-4 md:px-8 md:py-5 bg-gradient-to-r from-amber-400 to-orange-500 hover:from-amber-300 hover:to-orange-400 disabled:from-slate-300 disabled:to-slate-400 text-white font-black text-lg md:text-2xl rounded-full border-b-8 border-orange-700 disabled:border-slate-500 shadow-xl active:border-b-0 active:translate-y-2 transition-all flex items-center gap-2 md:gap-3">
+                                    <i class="ph-fill ph-dice-three text-2xl md:text-3xl"></i> LEMPAR DADU
+                                </button>
+                            </div>
+                            <p class="text-slate-400 font-bold mt-2 text-xs md:text-sm text-center">Dapatkan nilai tepat ke ${state.slBoardSize} untuk menang!</p>
+                        </div>
+                    </div>`;
+                }
+            }
+
+            else if (state.mode === 'explore') {
+                const cameraX = (VIEWPORT_WIDTH / 2 - 0.5) * TILE_SIZE - (state.playerPos.x * TILE_SIZE);
+                const cameraY = (VIEWPORT_HEIGHT / 2 - 0.5) * TILE_SIZE - (state.playerPos.y * TILE_SIZE);
+
+                let mapHtml = '';
+                for(let y=0; y<state.mapState.length; y++) {
+                    for(let x=0; x<state.mapState[y].length; x++) {
+                        let tile = state.mapState[y][x];
+                        let bg = (x + y) % 2 === 0 ? 'bg-[#a3e635]' : 'bg-[#bef264]'; 
+                        let content = '';
+                        
+                        if (tile === 1) { bg = 'bg-[#84cc16]'; content = '<span class="drop-shadow-lg text-5xl">🌳</span>'; }
+                        if (tile === 2) { bg = 'bg-sky-400 animate-pulse-fast'; content = '<span class="opacity-50 text-white text-3xl">🌊</span>'; }
+                        if (tile >= 3 && tile <= 4) content = `<div class="animate-bounce text-4xl drop-shadow-md">${ENTITIES[tile].icon}</div>`;
+                        if (tile >= 5 && tile <= 7 && tile !== 6 && tile !== 7) content = `<div class="animate-wiggle text-5xl drop-shadow-xl">${ENTITIES[tile].sprite}</div>`;
+                        if (tile === 6 || tile === 7) content = `<div class="animate-bounce text-4xl drop-shadow-md">${ENTITIES[tile].icon}</div>`;
+                        if (tile === 8 || tile === 9 || tile === 11) content = `<div class="animate-pulse-fast text-6xl drop-shadow-2xl">${ENTITIES[tile].sprite}</div>`;
+                        if (tile === 10) { bg = 'bg-indigo-800'; content = '<span class="animate-pulse-fast text-5xl drop-shadow-[0_0_15px_rgba(99,102,241,0.8)]">🌀</span>'; }
+                        if (tile === 12) content = `<div class="animate-pulse-fast text-6xl drop-shadow-[0_0_20px_rgba(220,38,38,1)]">${ENTITIES[tile].sprite}</div>`;
+                        if (tile === 13) { bg = 'bg-[#84cc16]'; content = '<span class="drop-shadow-lg text-5xl">🚪</span>'; }
+
+                        mapHtml += `<div class="absolute flex items-center justify-center ${bg}" style="width: ${TILE_SIZE}px; height: ${TILE_SIZE}px; left: ${x*TILE_SIZE}px; top: ${y*TILE_SIZE}px">${content}</div>`;
+                    }
+                }
+
+                html += `
+                <div class="absolute top-0 left-0 w-full p-4 z-20 flex flex-col md:flex-row gap-2 md:justify-between items-start pointer-events-none">
+                    <div class="flex flex-row items-start gap-2">
+                        <button onclick="setMode('home')" class="bg-white/90 hover:bg-white p-3 rounded-2xl border-2 border-white pointer-events-auto backdrop-blur-md shadow-lg text-slate-600 font-bold flex items-center justify-center gap-2 transition-all active:scale-95 w-max">◀ Kembali</button>
+                        <div class="bg-white/80 p-3 rounded-2xl border-2 border-white pointer-events-auto flex gap-4 backdrop-blur-md shadow-lg">
+                            <div>
+                                <div class="flex items-center gap-1 text-rose-500 font-black text-sm mb-1"><i class="ph-fill ph-heart animate-pulse-fast"></i> Nyawa</div>
+                                <div class="w-20 md:w-24 h-4 bg-slate-200 rounded-full overflow-hidden border-2 border-white shadow-inner">
+                                    <div class="h-full bg-gradient-to-r from-rose-400 to-rose-500 transition-all duration-300" style="width: ${(state.stats.hp/state.stats.maxHp)*100}%"></div>
+                                </div>
+                            </div>
+                            <div>
+                                <div class="flex items-center gap-1 text-sky-500 font-black text-sm mb-1"><i class="ph-fill ph-map-pin"></i> Peta ${state.rpgLevel + 1}/${WORLD_MAPS.length}</div>
+                                <div class="w-20 md:w-24 h-4 bg-slate-200 rounded-full overflow-hidden border-2 border-white shadow-inner">
+                                    <div class="h-full bg-gradient-to-r from-sky-400 to-indigo-400 transition-all duration-300" style="width: ${((state.rpgLevel + 1)/WORLD_MAPS.length)*100}%"></div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="flex-1 relative overflow-hidden bg-sky-300 rounded-l-[1.5rem] md:rounded-bl-[1.5rem]">
+                    <div class="absolute transition-transform duration-300 ease-out" style="transform: translate(${cameraX}px, ${cameraY}px); width: ${WORLD_MAPS[state.rpgLevel][0].length * TILE_SIZE}px; height: ${WORLD_MAPS[state.rpgLevel].length * TILE_SIZE}px;">
+                        ${mapHtml}
+                        <div class="absolute flex items-center justify-center text-5xl transition-all duration-200 ease-out z-10 ${state.facing === 'left' ? '-scale-x-100' : ''}" style="width: ${TILE_SIZE}px; height: ${TILE_SIZE}px; left: ${state.playerPos.x * TILE_SIZE}px; top: ${state.playerPos.y * TILE_SIZE}px; filter: drop-shadow(0 8px 5px rgba(0,0,0,0.3));">
+                            <div class="${state.isMoving ? 'animate-bounce' : ''}">🦸‍♂️</div>
+                        </div>
+                        ${state.floatingText ? `<div class="absolute z-20 font-black animate-float-up ${state.floatingText.color} drop-shadow-md" style="left: ${state.playerPos.x * TILE_SIZE}px; top: ${(state.playerPos.y - 1) * TILE_SIZE}px; white-space: nowrap;">${state.floatingText.text}</div>` : ''}
+                    </div>
+                    
+                    <div class="absolute bottom-6 right-6 md:hidden grid grid-cols-3 gap-2 opacity-80 hover:opacity-100 pointer-events-auto z-20">
+                        <div></div>
+                        <button onclick="movePlayer(0, -1)" class="w-16 h-16 bg-white/90 rounded-full flex items-center justify-center border-b-4 border-slate-300 shadow-lg active:border-b-0 active:translate-y-1"><div class="w-0 h-0 border-l-[12px] border-r-[12px] border-b-[18px] border-transparent border-b-sky-500"></div></button>
+                        <div></div>
+                        <button onclick="movePlayer(-1, 0)" class="w-16 h-16 bg-white/90 rounded-full flex items-center justify-center border-b-4 border-slate-300 shadow-lg active:border-b-0 active:translate-y-1"><div class="w-0 h-0 border-t-[12px] border-b-[12px] border-r-[18px] border-transparent border-r-sky-500"></div></button>
+                        <button onclick="movePlayer(0, 1)" class="w-16 h-16 bg-white/90 rounded-full flex items-center justify-center border-b-4 border-slate-300 shadow-lg active:border-b-0 active:translate-y-1"><div class="w-0 h-0 border-l-[12px] border-r-[12px] border-t-[18px] border-transparent border-t-sky-500"></div></button>
+                        <button onclick="movePlayer(1, 0)" class="w-16 h-16 bg-white/90 rounded-full flex items-center justify-center border-b-4 border-slate-300 shadow-lg active:border-b-0 active:translate-y-1"><div class="w-0 h-0 border-t-[12px] border-b-[12px] border-l-[18px] border-transparent border-l-sky-500"></div></button>
+                    </div>
+
+                    ${state.devMode ? `<button onclick="devSkipLevel()" class="absolute bottom-24 md:bottom-10 right-4 z-50 bg-fuchsia-600 text-white px-4 py-2 rounded-xl shadow-xl font-bold border-2 border-white animate-pulse transition-all hover:scale-105">⏭️ Skip Level (Dev)</button>` : ''}
+                </div>
+
+                <div class="w-full md:w-80 bg-slate-50 border-t-4 md:border-t-0 md:border-l-4 border-sky-100 flex flex-col p-5 shadow-[-10px_0_20px_rgba(0,0,0,0.05)] z-30">
+                    <h3 class="text-xl font-black text-slate-700 mb-4 flex items-center gap-2"><div class="bg-amber-100 p-2 rounded-xl text-amber-500"><i class="ph-fill ph-backpack text-2xl"></i></div> BEG KATA</h3>
+                    <p class="text-sm text-slate-500 mb-6 font-medium">Kutip kotak hadiah di peta.</p>
+                    
+                    <div class="flex-1 overflow-y-auto space-y-4 pr-2 custom-scrollbar">
+                        ${state.inventory.length === 0 ? `
+                            <div class="h-full flex flex-col items-center justify-center text-slate-400 border-4 border-dashed border-slate-200 rounded-2xl p-6 text-center bg-white">
+                                <i class="ph-fill ph-book-open text-5xl mb-4 text-slate-300"></i><p class="font-bold">Beg masih kosong!</p>
+                            </div>
+                        ` : ['S', 'K', 'O', 'P'].map(type => {
+                            const wordsOfType = state.inventory.filter(item => item.type === type);
+                            if (wordsOfType.length === 0) return '';
+                            return `
+                            <div class="bg-white p-3 rounded-2xl border-2 border-slate-100 shadow-sm">
+                                <p class="text-xs font-black text-slate-400 mb-2 uppercase tracking-widest">${type === 'S' ? '👤 Subjek' : type === 'K' ? '🏃 Kata Kerja' : type === 'O' ? '🎯 Objek' : '✨ Peluasan'}</p>
+                                <div class="flex flex-wrap gap-2">
+                                    ${wordsOfType.map(item => `<div class="${item.color} px-3 py-1.5 rounded-xl border-b-4 text-sm font-bold shadow-sm animate-zoom-in">${item.text}</div>`).join('')}
+                                </div>
+                            </div>`;
+                        }).join('')}
+                    </div>
+                </div>`;
+            }
+
+            else if (state.mode === 'portal_quiz') {
+                html += `
+                <div class="absolute inset-0 z-50 bg-slate-900/90 backdrop-blur-md flex flex-col items-center justify-center p-6 animate-fade-in">
+                    <div class="bg-indigo-900 p-8 rounded-3xl shadow-2xl border-8 border-indigo-400 w-full max-w-lg text-center relative overflow-hidden">
+                        <div class="text-6xl mb-4 animate-pulse-fast drop-shadow-[0_0_15px_rgba(168,85,247,0.8)]">🌀</div>
+                        <h2 class="text-3xl font-black text-indigo-300 mb-2">SOALAN PENJAGA PORTAL</h2>
+                        <p class="text-slate-300 font-bold mb-6">${state.portalQuiz.question.replace(/\n/g, '<br/>')}</p>
+
+                        ${state.portalQuiz.feedback ? `
+                            <div class="p-4 rounded-xl font-bold text-xl flex items-center justify-center gap-2 ${state.portalQuiz.feedback.type === 'success' ? 'bg-emerald-100 text-emerald-600 border-2 border-emerald-400' : 'bg-rose-100 text-rose-600 border-2 border-rose-400'}">
+                                ${state.portalQuiz.feedback.text}
+                            </div>
+                        ` : `
+                            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                ${state.portalQuiz.options.map((opt, i) => `
+                                    <button onclick="answerPortalQuiz(${i})" class="p-4 rounded-xl font-black bg-indigo-100 text-indigo-700 border-b-4 border-indigo-300 hover:bg-indigo-200 active:border-b-0 active:translate-y-1 transition-all">${opt}</button>
+                                `).join('')}
+                            </div>
+                        `}
+                        <button onclick="setMode('explore'); state.portalQuiz = null;" class="mt-6 text-indigo-300 font-bold hover:text-white">◀ Batal dan Patah Balik</button>
+                    </div>
+                </div>`;
+            }
+
+            else if (state.mode === 'mini_quiz') {
+                html += `
+                <div class="absolute inset-0 z-50 bg-slate-900/80 backdrop-blur-sm flex flex-col items-center justify-center p-6 animate-fade-in">
+                    <div class="bg-white p-8 rounded-3xl shadow-2xl border-8 border-rose-400 w-full max-w-lg text-center relative overflow-hidden">
+                        <div class="text-6xl mb-4 animate-bounce">🏃‍♂️💨</div>
+                        <h2 class="text-3xl font-black text-rose-600 mb-2">DIKEJAR ${state.miniQuiz.enemyName.toUpperCase()}!</h2>
+                        <p class="text-slate-600 font-bold mb-6">Jawab dengan pantas untuk melarikan diri!</p>
+                        
+                        <div class="bg-slate-100 p-6 rounded-2xl border-2 border-slate-200 mb-6">
+                            <p class="text-sm text-slate-500 font-bold uppercase mb-2">Perkataan dalam beg anda:</p>
+                            <p class="text-3xl font-black ${state.miniQuiz.word.color.replace('text-white', '')} bg-clip-text text-transparent mb-4">${state.miniQuiz.word.text}</p>
+                            <p class="font-bold text-slate-700">Apakah fungsi perkataan ini?</p>
+                        </div>
+
+                        ${state.miniQuiz.feedback ? `
+                            <div class="p-4 rounded-xl font-bold text-xl flex items-center justify-center gap-2 ${state.miniQuiz.feedback.type === 'success' ? 'bg-emerald-100 text-emerald-600 border-2 border-emerald-400' : 'bg-rose-100 text-rose-600 border-2 border-rose-400'}">
+                                ${state.miniQuiz.feedback.text}
+                            </div>
+                        ` : `
+                            <div class="grid grid-cols-2 gap-3">
+                                <button onclick="answerMiniQuiz('S')" class="p-4 rounded-xl font-black bg-blue-100 text-blue-700 border-b-4 border-blue-300 hover:bg-blue-200 active:border-b-0 active:translate-y-1 transition-all">Subjek (S)</button>
+                                <button onclick="answerMiniQuiz('K')" class="p-4 rounded-xl font-black bg-rose-100 text-rose-700 border-b-4 border-rose-300 hover:bg-rose-200 active:border-b-0 active:translate-y-1 transition-all">Kata Kerja (K)</button>
+                                <button onclick="answerMiniQuiz('O')" class="p-4 rounded-xl font-black bg-emerald-100 text-emerald-700 border-b-4 border-emerald-300 hover:bg-emerald-200 active:border-b-0 active:translate-y-1 transition-all">Objek (O)</button>
+                                <button onclick="answerMiniQuiz('P')" class="p-4 rounded-xl font-black bg-amber-100 text-amber-700 border-b-4 border-amber-300 hover:bg-amber-200 active:border-b-0 active:translate-y-1 transition-all">Peluasan (P)</button>
+                            </div>
+                        `}
+                    </div>
+                </div>`;
+            }
+
+            else if (state.mode === 'battle_ai' && state.activeEnemy) {
+                html += `
+                <div class="absolute inset-0 z-50 bg-white flex flex-col">
+                    <div class="absolute top-4 left-4 z-50 pointer-events-auto">
+                        <button onclick="setMode('explore'); state.activeEnemy=null;" class="bg-white/80 hover:bg-white backdrop-blur-sm px-4 py-2.5 rounded-2xl flex items-center gap-2 shadow-sm border-2 border-white font-bold text-slate-600 transition-all active:scale-95">◀ Lari ke Peta</button>
+                    </div>
+                    <div class="h-[40%] min-h-[200px] md:h-[45%] bg-gradient-to-b from-purple-900 via-fuchsia-900 to-rose-900 relative overflow-hidden shrink-0">
+                        <div class="absolute top-10 left-10 text-6xl opacity-20 animate-wiggle" style="animation-duration: 4s">☁️</div>
+                        <div class="absolute top-20 right-20 text-8xl opacity-10 animate-wiggle" style="animation-duration: 5s">☁️</div>
+                        
+                        <div class="h-full flex flex-col items-center justify-center p-4 md:p-8 relative">
+                            <div class="flex justify-between w-full max-w-3xl items-end relative top-4">
+                                <div class="flex flex-col items-center">
+                                    <div class="bg-slate-900 p-2 md:p-3 rounded-2xl mb-4 text-center border-2 md:border-4 border-sky-500 shadow-xl w-32 md:w-48">
+                                        <p class="font-black text-sky-400 text-xs md:text-sm mb-1">${state.currentUser.toUpperCase()}</p>
+                                        <div class="w-full h-2 md:h-3 bg-slate-800 rounded-full"><div class="h-full bg-gradient-to-r from-blue-400 to-sky-400 rounded-full" style="width: ${(state.stats.hp/state.stats.maxHp)*100}%"></div></div>
+                                    </div>
+                                    <div class="text-[70px] md:text-[100px] drop-shadow-[0_15px_15px_rgba(0,0,0,0.5)] scale-x-[-1] animate-bounce">🦸‍♂️</div>
+                                </div>
+
+                                <div class="text-3xl md:text-5xl font-black italic text-rose-500 drop-shadow-xl transform -translate-y-10 md:-translate-y-20 flex flex-col items-center">
+                                    <i class="ph-fill ph-lightning animate-pulse-fast"></i> VS
+                                </div>
+
+                                <div class="flex flex-col items-center">
+                                    <div class="bg-slate-900 p-2 md:p-3 rounded-2xl mb-4 text-center border-2 md:border-4 border-rose-500 shadow-xl w-32 md:w-48">
+                                        <p class="font-black text-rose-400 text-xs md:text-sm mb-1">${state.activeEnemy.name.toUpperCase()}</p>
+                                        <div class="w-full h-2 md:h-3 bg-slate-800 rounded-full"><div class="h-full bg-gradient-to-r from-rose-600 to-red-500 rounded-full transition-all" style="width: ${(state.activeEnemy.currentHp/state.activeEnemy.hp)*100}%"></div></div>
+                                    </div>
+                                    <div class="text-[80px] md:text-[120px] drop-shadow-[0_0_30px_rgba(220,38,38,0.8)] animate-pulse-fast">${state.activeEnemy.sprite}</div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="flex-1 bg-white border-t-8 border-purple-500 flex flex-col p-4 md:p-6 shadow-[0_-10px_40px_rgba(0,0,0,0.2)] rounded-t-3xl relative -mt-6 z-10 min-h-0">
+                        <div class="bg-fuchsia-50 border-2 border-fuchsia-200 text-fuchsia-700 p-3 md:p-4 rounded-xl mb-3 min-h-[50px] flex items-center text-sm md:text-lg font-bold shadow-sm shrink-0">💬 ${state.battleMessage}</div>
+
+                        <div class="flex items-center justify-between gap-3 mb-3 bg-slate-50 p-2 md:p-3 rounded-xl shrink-0 overflow-x-auto">
+                            <div class="flex items-center gap-2 shrink-0">
+                                <span class="text-slate-500 font-black text-xs md:text-sm">SYARAT MENANG:</span>
+                                <span class="px-2 py-1 bg-white border-2 border-purple-200 rounded-lg text-xs md:text-sm font-black text-purple-700 shadow-sm whitespace-nowrap"><i class="ph-fill ph-sparkle"></i> BINA 3 AYAT SKOP (S+K+O+P)</span>
+                            </div>
+                            <div class="font-black text-rose-600 bg-rose-100 px-3 py-1 rounded-lg border-2 border-rose-300 shadow-sm shrink-0 text-sm md:text-base">
+                                Pukulan: ${state.bossHits || 0} / 3
+                            </div>
+                        </div>
+
+                        <div class="flex-1 flex flex-col gap-2 mb-3 min-h-0">
+                            <textarea id="aiBattleInputText" placeholder="Contoh: Pendekar menyerang Cikgu Amir dengan pedang bercahaya." class="flex-1 w-full p-4 rounded-2xl bg-slate-50 border-2 border-slate-200 focus:border-purple-500 outline-none text-base md:text-xl font-bold text-slate-700 resize-none shadow-inner custom-scrollbar min-h-0 overflow-y-auto" oninput="state.aiBattleInput = this.value">${state.aiBattleInput || ''}</textarea>
+                        </div>
+
+                        <button onclick="attackAIBoss()" ${state.isAiLoading ? 'disabled' : ''} class="w-full py-3 md:py-4 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 disabled:from-slate-400 disabled:to-slate-500 text-white font-black rounded-2xl text-lg md:text-xl border-b-4 border-indigo-800 shadow-xl flex justify-center items-center gap-2 transition-all active:translate-y-1 active:border-b-0 shrink-0">
+                            ${state.isAiLoading ? '<i class="ph-bold ph-spinner animate-spin text-xl md:text-2xl"></i> MENGHANTAR...' : '<i class="ph-fill ph-magic-wand text-xl md:text-2xl"></i> SERANG DENGAN AI!'}
+                        </button>
+                    </div>
+                </div>`;
+            }
+
+            else if (state.mode === 'battle' && state.activeEnemy) {
+                html += `
+                <div class="absolute inset-0 z-50 bg-white flex flex-col">
+                    <div class="absolute top-4 left-4 z-50 pointer-events-auto">
+                        <button onclick="setMode('explore'); state.battleSelection=[]; state.activeEnemy=null;" class="bg-white/80 hover:bg-white backdrop-blur-sm px-4 py-2.5 rounded-2xl flex items-center gap-2 shadow-sm border-2 border-white font-bold text-slate-600 transition-all active:scale-95">◀ Lari ke Peta</button>
+                    </div>
+                    <div class="h-[40%] min-h-[200px] md:h-[45%] bg-gradient-to-b from-sky-300 via-sky-100 to-lime-200 relative overflow-hidden shrink-0">
+                        <div class="absolute top-10 left-10 text-6xl opacity-70 animate-wiggle" style="animation-duration: 4s">☁️</div>
+                        <div class="absolute top-20 right-20 text-8xl opacity-60 animate-wiggle" style="animation-duration: 5s">☁️</div>
+                        
+                        <div class="h-full flex flex-col items-center justify-center p-4 md:p-8 relative">
+                            <div class="flex justify-between w-full max-w-3xl items-end relative top-4">
+                                <div class="flex flex-col items-center">
+                                    <div class="bg-white p-2 md:p-3 rounded-2xl mb-4 text-center border-2 md:border-4 border-sky-100 shadow-xl w-32 md:w-48">
+                                        <p class="font-black text-sky-600 text-xs md:text-sm mb-1">${state.currentUser.toUpperCase()}</p>
+                                        <div class="w-full h-2 md:h-3 bg-slate-100 rounded-full"><div class="h-full bg-gradient-to-r from-rose-400 to-rose-500 rounded-full" style="width: ${(state.stats.hp/state.stats.maxHp)*100}%"></div></div>
+                                    </div>
+                                    <div class="text-[70px] md:text-[100px] drop-shadow-[0_15px_15px_rgba(0,0,0,0.2)] scale-x-[-1] animate-bounce">🦸‍♂️</div>
+                                </div>
+
+                                <div class="text-3xl md:text-5xl font-black italic text-rose-500 drop-shadow-xl transform -translate-y-10 md:-translate-y-20 flex flex-col items-center">
+                                    <i class="ph-fill ph-lightning animate-pulse-fast"></i> VS
+                                </div>
+
+                                <div class="flex flex-col items-center">
+                                    <div class="bg-white p-2 md:p-3 rounded-2xl mb-4 text-center border-2 md:border-4 border-rose-100 shadow-xl w-32 md:w-48">
+                                        <p class="font-black text-rose-600 text-xs md:text-sm mb-1">${state.activeEnemy.name.toUpperCase()}</p>
+                                        <div class="w-full h-2 md:h-3 bg-slate-100 rounded-full"><div class="h-full bg-gradient-to-r from-rose-500 to-purple-500 rounded-full transition-all" style="width: ${(state.activeEnemy.currentHp/state.activeEnemy.hp)*100}%"></div></div>
+                                    </div>
+                                    <div class="text-[80px] md:text-[120px] drop-shadow-[0_15px_15px_rgba(0,0,0,0.2)] animate-wiggle" style="animation-duration: 2s">${state.activeEnemy.sprite}</div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="flex-1 bg-white border-t-8 border-sky-100 flex flex-col p-4 md:p-6 shadow-[0_-10px_40px_rgba(0,0,0,0.05)] rounded-t-3xl relative -mt-6 z-10 min-h-0">
+                        <div class="bg-amber-50 border-2 border-amber-200 text-amber-700 p-3 md:p-4 rounded-xl mb-3 min-h-[50px] flex items-center text-sm md:text-lg font-bold shadow-sm shrink-0">💬 ${state.battleMessage}</div>
+
+                        <div class="flex items-center gap-2 md:gap-3 mb-3 bg-slate-50 p-2 md:p-3 rounded-xl shrink-0 overflow-x-auto">
+                            <span class="text-slate-500 font-black text-xs md:text-sm shrink-0">STRUKTUR DIPERLUKAN:</span>
+                            <div class="flex gap-1 md:gap-2">
+                                ${state.activeEnemy.requirement.map(req => `<span class="px-2 py-1 bg-white border-2 border-slate-200 rounded-lg text-xs md:text-sm font-black text-slate-700 shadow-sm whitespace-nowrap">${req === 'S' ? 'SUBJEK' : req === 'K' ? 'KATA KERJA' : req === 'O' ? 'OBJEK' : 'PELUASAN'}</span>`).join('')}
+                            </div>
+                        </div>
+
+                        <div class="bg-sky-50 p-3 md:p-4 rounded-2xl min-h-[70px] md:min-h-[90px] border-4 border-dashed border-sky-200 flex flex-wrap gap-2 items-center mb-3 shrink-0">
+                            ${state.battleSelection.length === 0 ? '<span class="text-sky-400 font-bold ml-2 text-sm md:text-base">Pilih kad dari beg anda untuk bina ayat...</span>' : state.battleSelection.map(uid => {
+                                const item = state.inventory.find(i => i.uid === uid);
+                                return item ? `<div onclick="handleBattleWordSelect(${uid})" class="${item.color} px-4 py-2 rounded-xl border-b-4 font-black shadow-md cursor-pointer hover:-translate-y-1 transition-transform text-sm md:text-base">${item.text}</div>` : '';
+                            }).join('')}
+                        </div>
+
+                        <div class="flex-1 overflow-y-auto mb-3 p-3 custom-scrollbar min-h-0 bg-slate-50 rounded-xl border border-slate-100 shadow-inner">
+                            <div class="flex flex-wrap gap-2 md:gap-3">
+                                ${state.inventory.length === 0 ? '<p class="text-rose-500 font-bold p-2 w-full text-center text-sm md:text-base">Beg kosong! Lari ke peta dan cari kotak hadiah.</p>' : state.inventory.map(item => {
+                                    const isSel = state.battleSelection.includes(item.uid);
+                                    return `<button onclick="handleBattleWordSelect(${item.uid})" ${isSel ? 'disabled' : ''} class="px-4 py-2 md:py-2.5 rounded-xl font-black text-sm transition-all border-b-4 active:border-b-0 active:translate-y-1 ${isSel ? 'bg-slate-200 border-slate-300 text-slate-400 opacity-50' : `${item.color} hover:-translate-y-1 shadow-md`}">${item.text}</button>`;
+                                }).join('')}
+                            </div>
+                        </div>
+
+                        <button onclick="executeAttack()" ${state.battleSelection.length !== state.activeEnemy.requirement.length ? 'disabled' : ''} class="w-full py-3 md:py-4 bg-gradient-to-r from-emerald-400 to-teal-500 hover:from-emerald-300 hover:to-teal-400 disabled:from-slate-200 disabled:to-slate-300 disabled:text-slate-400 disabled:border-b-0 text-white font-black rounded-2xl text-lg md:text-xl border-b-4 border-teal-600 shadow-xl flex justify-center items-center gap-2 transition-all active:translate-y-1 active:border-b-0 shrink-0"><i class="ph-fill ph-sparkle text-xl md:text-2xl"></i> LANCARKAN AYAT!</button>
+                    </div>
+                </div>`;
+            }
+
+            else if (state.mode === 'gameover' || state.mode === 'victory') {
+                html += `
+                <div class="absolute inset-0 z-50 bg-white/90 flex flex-col items-center justify-center text-center p-8 backdrop-blur-sm animate-zoom-in">
+                    ${state.mode === 'victory' ? `
+                        <div class="relative"><div class="absolute inset-0 bg-yellow-400 blur-3xl opacity-30 rounded-full"></div><i class="ph-fill ph-trophy text-[120px] text-yellow-400 mb-6 relative animate-wiggle"></i></div>
+                        <h1 class="text-5xl md:text-6xl font-black text-transparent bg-clip-text bg-gradient-to-b from-amber-400 to-orange-500 mb-4 drop-shadow-sm">SYABAS ${state.currentUser.toUpperCase()}!</h1>
+                        <p class="text-xl text-slate-600 max-w-lg mb-8 font-medium">Anda memang hebat! Anda berjaya menewaskan penjahat utama, <strong class="text-rose-600">CIKGU AMIR</strong>, dan membebaskan Alam Aksara.</p>
+                        
+                        <div class="bg-indigo-50 border-2 border-indigo-200 p-6 rounded-2xl max-w-xl mb-8 relative shadow-lg animate-fade-in" style="animation-delay: 0.5s; animation-fill-mode: both;">
+                            <div class="absolute -top-5 left-1/2 transform -translate-x-1/2 bg-indigo-500 text-white px-4 py-1.5 rounded-full font-black text-sm flex items-center gap-2 shadow-md">
+                                <i class="ph-fill ph-magic-wand text-lg text-yellow-300"></i> CIKGU IZZAT
+                            </div>
+                            <p class="text-indigo-800 font-bold italic text-lg mt-3">"Wah, sungguh mengagumkan! Terima kasih ${state.currentUser} kerana menggunakan kuasa SKOP dengan cemerlang untuk menyelamatkan kita semua. Teruskan membina ayat yang gramatis ya!"</p>
+                        </div>
+                    ` : `
+                        <i class="ph-fill ph-flag text-[100px] text-rose-400 mb-6 animate-bounce"></i><h1 class="text-5xl md:text-6xl font-black text-rose-500 mb-4 drop-shadow-sm">CUBA LAGI...</h1>
+                        <p class="text-xl text-slate-500 max-w-md mb-8 font-medium">Jangan putus asa! Terus kumpul kad SKOP dan pastikan susunan betul!</p>
+                    `}
+                    <button onclick="setMode('home')" class="px-10 py-5 bg-gradient-to-r from-sky-400 to-indigo-500 hover:from-sky-300 hover:to-indigo-400 text-white font-black rounded-full text-xl border-b-4 border-indigo-700 shadow-xl transition-all active:translate-y-1 active:border-b-0">KEMBALI KE MENU</button>
+                </div>`;
+            }
+
+            // --- RENDER CUSTOM MODAL (SISTEM) ---
+            if (state.modal) {
+                html += `
+                <div class="absolute inset-0 z-[100] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
+                    <div class="bg-white rounded-3xl p-8 max-w-sm w-full shadow-2xl border-4 border-slate-200 animate-zoom-in text-center">
+                        <div class="mb-4 flex justify-center">
+                            ${state.modal.type === 'alert' ? '<div class="bg-rose-100 p-4 rounded-full text-rose-500"><i class="ph-fill ph-warning text-5xl"></i></div>' : '<div class="bg-amber-100 p-4 rounded-full text-amber-500"><i class="ph-fill ph-question text-5xl"></i></div>'}
+                        </div>
+                        <h3 class="text-2xl font-black text-slate-800 mb-2">${state.modal.title}</h3>
+                        <p class="text-slate-600 font-bold mb-8">${state.modal.message}</p>
+                        <div class="flex gap-3 justify-center">
+                            ${state.modal.type === 'confirm' ? `
+                                <button onclick="closeModal()" class="px-6 py-3 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded-xl transition-colors">Batal</button>
+                                <button onclick="confirmModal()" class="px-6 py-3 bg-rose-500 hover:bg-rose-600 text-white font-bold rounded-xl transition-colors shadow-lg">Ya, Teruskan</button>
+                            ` : `
+                                <button onclick="closeModal()" class="px-8 py-3 bg-indigo-500 hover:bg-indigo-600 text-white font-bold rounded-xl transition-colors shadow-lg">OK</button>
+                            `}
+                        </div>
+                    </div>
+                </div>`;
+            }
+
+            // --- RENDER MODAL NOTA (Di atas semua mode jika aktif) ---
+            if (state.showNotes) {
+                let noteContent = '';
+                
+                if (state.notePhase === 0) noteContent = `
+                    <div class="space-y-4 text-slate-700 font-medium">
+                        <h3 class="font-black text-2xl md:text-3xl mb-2 text-amber-600">💡 Tips Penting</h3>
+                        <p class="text-slate-500 font-bold mb-6 border-b-2 border-slate-100 pb-4">🎯 Fokus: Persediaan membina ayat.</p>
+                        <p class="text-xl">Selamat datang, <strong class="text-indigo-600">${state.currentUser}</strong>! Fahami warna <strong class="text-amber-600">Ajaib SKOP</strong> ini:</p>
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
+                            <div class="bg-blue-50 p-4 rounded-xl border-2 border-blue-200 text-center flex flex-col items-center justify-center shadow-sm">
+                                <span class="font-black text-blue-700 text-xl mb-1">S (Biru)</span><span class="text-blue-900 font-bold mb-2">Subjek = Siapa / Apa</span><span class="text-sm bg-white px-3 py-1 rounded-lg border border-blue-100 text-blue-600 font-medium">Contoh: Ali, Burung, Guru</span>
+                            </div>
+                            <div class="bg-rose-50 p-4 rounded-xl border-2 border-rose-200 text-center flex flex-col items-center justify-center shadow-sm">
+                                <span class="font-black text-rose-700 text-xl mb-1">K (Merah)</span><span class="text-rose-900 font-bold mb-2">Kata Kerja = Buat apa</span><span class="text-sm bg-white px-3 py-1 rounded-lg border border-rose-100 text-rose-600 font-medium">Contoh: makan, membaca, lari</span>
+                            </div>
+                            <div class="bg-emerald-50 p-4 rounded-xl border-2 border-emerald-200 text-center flex flex-col items-center justify-center shadow-sm">
+                                <span class="font-black text-emerald-700 text-xl mb-1">O (Hijau)</span><span class="text-emerald-900 font-bold mb-2">Objek = Kena apa</span><span class="text-sm bg-white px-3 py-1 rounded-lg border border-emerald-100 text-emerald-600 font-medium">Contoh: nasi, buku, bola</span>
+                            </div>
+                            <div class="bg-amber-50 p-4 rounded-xl border-2 border-amber-200 text-center flex flex-col items-center justify-center shadow-sm">
+                                <span class="font-black text-amber-700 text-xl mb-1">P (Kuning)</span><span class="text-amber-900 font-bold mb-2">Peluasan = Keterangan</span><span class="text-sm bg-white px-3 py-1 rounded-lg border border-amber-100 text-amber-600 font-medium">Contoh: di kantin, dengan laju</span>
+                            </div>
+                        </div>
+                    </div>`;
+                
+                else if (state.notePhase === 1) noteContent = `
+                    <div class="space-y-6">
+                        <h3 class="font-black text-2xl md:text-3xl mb-2 text-indigo-600">🔰 Fasa 1: Kenal Struktur</h3>
+                        <p class="text-slate-500 font-bold mb-6 border-b-2 border-slate-100 pb-4">🎯 Fokus: Kenal pasti S, K, O, P.</p>
+                        <p class="text-lg text-slate-700 font-medium">Ayat: <strong class="text-xl">"Ali makan nasi di kantin."</strong></p>
+                        <div class="bg-indigo-50 p-6 rounded-2xl border-2 border-indigo-200 shadow-inner">
+                            <p class="font-bold text-indigo-700 mb-4 text-lg">Klik pada perkataan yang berfungsi sebagai <span class="bg-emerald-200 px-2 rounded">OBJEK (O)</span> - iaitu 'Apa' yang dimakan?</p>
+                            <div class="flex flex-wrap gap-3">
+                                ${['Ali', 'makan', 'nasi', 'di kantin'].map(w => `<button onclick="checkTutorialAnswer(${w==='nasi'})" ${state.tutorialProgress[1] ? 'disabled' : ''} class="px-5 py-3 rounded-xl font-black shadow-sm transition-all border-b-4 ${state.tutorialProgress[1] && w==='nasi' ? 'bg-emerald-400 border-emerald-600 text-white' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'}">${w}</button>`).join('')}
+                            </div>
+                        </div>
+                    </div>`;
+
+                else if (state.notePhase === 2) noteContent = `
+                    <div class="space-y-6">
+                        <h3 class="font-black text-2xl md:text-3xl mb-2 text-sky-600">🧩 Fasa 2: Bina Ayat Mudah</h3>
+                        <p class="text-slate-500 font-bold mb-6 border-b-2 border-slate-100 pb-4">🎯 Fokus: Gabungkan S + K + O.</p>
+                        <div class="text-2xl font-bold text-slate-600 text-center mb-6">"Aina <span class="inline-block w-32 border-b-4 border-slate-300 mx-2 bg-slate-100 rounded-t-lg h-8"></span> buku."</div>
+                        <div class="bg-sky-50 p-6 rounded-2xl border-2 border-sky-200 shadow-inner">
+                            <p class="font-bold text-sky-700 mb-4 text-lg">Isi tempat kosong dengan <span class="bg-rose-200 px-2 rounded">KATA KERJA (K)</span> yang sesuai:</p>
+                            <div class="flex flex-wrap gap-3">
+                                ${['melompat', 'membaca', 'menangis'].map(w => `<button onclick="checkTutorialAnswer(${w==='membaca'})" ${state.tutorialProgress[2] ? 'disabled' : ''} class="px-5 py-3 rounded-xl font-black shadow-sm transition-all border-b-4 ${state.tutorialProgress[2] && w==='membaca' ? 'bg-rose-400 border-rose-600 text-white' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'}">${w}</button>`).join('')}
+                            </div>
+                        </div>
+                    </div>`;
+
+                else if (state.notePhase === 3) noteContent = `
+                    <div class="space-y-6">
+                        <h3 class="font-black text-2xl md:text-3xl mb-2 text-emerald-600">🌱 Fasa 3: Tambah Penerangan</h3>
+                        <p class="text-slate-500 font-bold mb-6 border-b-2 border-slate-100 pb-4">🎯 Fokus: Lengkapkan ayat dengan P.</p>
+                        <p class="text-xl text-slate-700 font-bold mb-2">"Aina membaca buku..."</p>
+                        <div class="bg-emerald-50 p-6 rounded-2xl border-2 border-emerald-200 shadow-inner">
+                            <p class="font-bold text-emerald-700 mb-4 text-lg">Pilih <span class="bg-amber-200 px-2 rounded">PELUASAN (P)</span> yang menjawab soalan <strong>'Di mana?'</strong></p>
+                            <div class="flex flex-col gap-3">
+                                ${['dengan senyap', 'di perpustakaan sekolah', 'pada waktu rehat'].map(w => `<button onclick="checkTutorialAnswer(${w==='di perpustakaan sekolah'})" ${state.tutorialProgress[3] ? 'disabled' : ''} class="text-left px-5 py-3 rounded-xl font-black shadow-sm transition-all border-b-4 ${state.tutorialProgress[3] && w==='di perpustakaan sekolah' ? 'bg-amber-400 border-amber-600 text-white' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'}">${w}</button>`).join('')}
+                            </div>
+                        </div>
+                    </div>`;
+
+                else if (state.notePhase === 4) noteContent = `
+                    <div class="space-y-6">
+                        <h3 class="font-black text-2xl md:text-3xl mb-2 text-rose-600">🎯 Fasa 4: Variasi Kata Hubung</h3>
+                        <p class="text-slate-500 font-bold mb-6 border-b-2 border-slate-100 pb-4">🎯 Fokus: Pelbagaikan ayat.</p>
+                        <p class="text-lg text-slate-700 font-medium">Ayat: "Aina membaca buku di perpustakaan _______ menunggu kawannya."</p>
+                        <div class="bg-rose-50 p-6 rounded-2xl border-2 border-rose-200 shadow-inner">
+                            <p class="font-bold text-rose-700 mb-4 text-lg">Pilih <strong>KATA HUBUNG</strong> yang betul.</p>
+                            <div class="flex flex-wrap gap-3">
+                                ${['kerana', 'sambil', 'atau'].map(w => `<button onclick="checkTutorialAnswer(${w==='sambil'})" ${state.tutorialProgress[4] ? 'disabled' : ''} class="px-5 py-3 rounded-xl font-black shadow-sm transition-all border-b-4 ${state.tutorialProgress[4] && w==='sambil' ? 'bg-purple-400 border-purple-600 text-white' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'}">${w}</button>`).join('')}
+                            </div>
+                        </div>
+                    </div>`;
+
+                else if (state.notePhase === 5) noteContent = `
+                    <div class="space-y-4">
+                        <h3 class="font-black text-2xl md:text-3xl mb-2 text-purple-600">🗺️ Fasa 5: Susun Cerita</h3>
+                        <p class="text-slate-500 font-bold mb-6 border-b-2 border-slate-100 pb-4">🎯 Fokus: Gunakan SKOP dalam susunan yang betul.</p>
+                        <div class="bg-purple-50 p-6 rounded-2xl border-2 border-purple-200 shadow-inner">
+                            <p class="font-bold text-purple-700 mb-4 text-lg">Susun blok ini menjadi ayat SKOP yang lengkap!</p>
+                            <div class="min-h-[60px] bg-white border-2 border-dashed border-purple-300 rounded-xl mb-4 p-3 flex gap-2">
+                                ${state.phase5Answers.length === 0 ? '<span class="text-slate-400">Ayat anda di sini...</span>' : state.phase5Answers.map(ans => `<span class="px-3 py-1 bg-slate-100 border-2 border-slate-300 rounded-lg font-bold">${ans}</span>`).join('')}
+                            </div>
+                            <div class="flex flex-wrap gap-3">
+                                ${['basikal', 'ke taman', 'Ali', 'mengayuh'].map(w => `<button onclick="handlePhase5Click('${w}')" ${state.tutorialProgress[5] || state.phase5Answers.includes(w) ? 'disabled' : ''} class="px-5 py-3 rounded-xl font-black shadow-sm transition-all border-b-4 ${state.tutorialProgress[5] ? 'bg-emerald-400 border-emerald-600 text-white' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50 disabled:opacity-30'}">${w}</button>`).join('')}
+                            </div>
+                        </div>
+                    </div>`;
+
+                else if (state.notePhase === 6) noteContent = `
+                    <div class="space-y-6">
+                        <h3 class="font-black text-2xl md:text-3xl mb-2 text-orange-600">🧠 Fasa 6: Ujian Master</h3>
+                        <p class="text-slate-500 font-bold mb-6 border-b-2 border-slate-100 pb-4">🎯 Fokus: Bina ayat majmuk lengkap.</p>
+                        <div class="bg-orange-50 p-6 rounded-2xl border-2 border-orange-200 shadow-inner">
+                            <p class="font-bold text-orange-700 mb-4 text-lg">Ujian Terakhir: Lengkapkan ayat majmuk ini untuk memperoleh kuasa Laskar!</p>
+                            <p class="text-2xl font-bold text-slate-800 mb-4">"Ali bermain bola di padang..."</p>
+                            <div class="flex flex-col gap-3">
+                                ${['lalu dia tertidur di padang rumput', 'kerana ingin menjadi pemain hebat', 'yang berwarna merah jambu dan bulat'].map(w => `<button onclick="checkTutorialAnswer(${w.includes('kerana')})" ${state.tutorialProgress[6] ? 'disabled' : ''} class="text-left p-4 rounded-xl font-black shadow-sm transition-all border-b-4 ${state.tutorialProgress[6] && w.includes('kerana') ? 'bg-orange-500 border-orange-700 text-white' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'}">${w}</button>`).join('')}
+                            </div>
+                        </div>
+                    </div>`;
+
+                html += `
+                <div class="absolute inset-0 z-[60] bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4 md:p-8 animate-fade-in">
+                    <div class="w-full max-w-4xl bg-white rounded-[2rem] shadow-2xl flex flex-col h-full max-h-[85vh] border-8 border-white overflow-hidden relative">
+                        <div class="bg-gradient-to-r from-indigo-500 to-purple-600 p-6 flex justify-between items-center text-white shrink-0">
+                            <h2 class="text-2xl md:text-3xl font-black flex items-center gap-3 drop-shadow-md"><i class="ph-fill ph-book-open text-4xl"></i> Latihan Persediaan SKOP</h2>
+                            ${state.isGameUnlocked ? `<button onclick="closeNotes()" class="bg-white/20 hover:bg-white/40 p-2 rounded-full transition-colors"><i class="ph-bold ph-x text-2xl"></i></button>` : ''}
+                        </div>
+                        <div class="w-full h-3 bg-slate-100 shrink-0"><div class="h-full bg-gradient-to-r from-amber-400 to-emerald-400 transition-all duration-500 ease-out" style="width: ${((state.notePhase + 1) / 7) * 100}%"></div></div>
+                        
+                        <div class="flex-1 overflow-y-auto custom-scrollbar p-4 md:p-8 bg-slate-50 flex flex-col relative">
+                            <div class="w-full max-w-2xl mx-auto p-6 md:p-8 rounded-3xl bg-white border-2 border-slate-100 shadow-sm relative">
+                                ${noteContent}
+                                ${state.tutorialFeedback ? `
+                                <div class="mt-6 p-4 rounded-xl font-bold flex items-center gap-3 ${state.tutorialFeedback.type === 'success' ? 'bg-emerald-100 text-emerald-700 border-2 border-emerald-300' : 'bg-rose-100 text-rose-700 border-2 border-rose-300'}">
+                                    ${state.tutorialFeedback.type === 'success' ? '<i class="ph-fill ph-check-circle text-2xl"></i>' : '<i class="ph-bold ph-x text-2xl"></i>'}
+                                    <span class="text-lg">${state.tutorialFeedback.text}</span>
+                                </div>` : ''}
+                            </div>
+                        </div>
+
+                        <div class="p-6 bg-white border-t-2 border-slate-100 shrink-0 flex justify-between items-center">
+                            <button onclick="prevNotePhase()" ${state.notePhase === 0 ? 'disabled' : ''} class="px-6 py-3 font-bold text-slate-500 disabled:opacity-30 hover:text-slate-800 transition-colors flex items-center gap-2">◀ Kembali</button>
+                            <div class="font-black text-slate-400 hidden md:block">${state.notePhase + 1} / 7</div>
+                            <button onclick="nextNotePhase()" ${!state.tutorialProgress[state.notePhase] ? 'disabled' : ''} class="px-8 py-3 font-black text-white rounded-full shadow-lg transition-all flex items-center gap-2 ${!state.tutorialProgress[state.notePhase] ? 'bg-slate-300 shadow-none cursor-not-allowed text-slate-500' : state.notePhase === 6 ? 'bg-orange-500 hover:bg-orange-400 active:scale-95 border-b-4 border-orange-700 active:border-b-0 active:translate-y-1' : 'bg-indigo-500 hover:bg-indigo-400 active:scale-95 border-b-4 border-indigo-700 active:border-b-0 active:translate-y-1'}">
+                                ${state.notePhase === 6 ? '<i class="ph-fill ph-lock-key-open text-xl"></i> KEMBALI KE MENU' : 'SETERUSNYA ▶'}
+                            </button>
+                        </div>
+                    </div>
+                </div>`;
+            }
+
+            // --- BUTANG MUZIK TERAPUNG (Sentiasa ada di skrin) ---
+            html += `
+            <button onclick="toggleMusic()" class="absolute bottom-4 left-4 md:bottom-8 md:left-8 z-[100] bg-white/90 hover:bg-white backdrop-blur-md p-3 md:p-4 rounded-full shadow-[0_10px_20px_rgba(0,0,0,0.2)] border-4 border-indigo-100 text-indigo-600 hover:scale-110 active:scale-95 transition-all">
+                <i class="ph-fill ${state.isMusicPlaying ? 'ph-speaker-high' : 'ph-speaker-slash'} text-2xl md:text-3xl"></i>
+            </button>
+            `;
+
+            app.innerHTML = html;
+        }
+
+        // Mulakan Render Pertama Kali
+        renderApp();
+
+    </script>
+</body>
+</html>
